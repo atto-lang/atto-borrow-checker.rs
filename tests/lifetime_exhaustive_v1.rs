@@ -61,12 +61,11 @@ fn exhaustive_caller_admission_matches_point_set_oracle() {
                                 for result_last in last..4 {
                                     let invocation = points(first, last);
                                     let returned = points(last, result_last);
-                                    let expected = masks
-                                        .iter()
-                                        .all(|&mask| mask & invocation == invocation)
-                                        && (!left_mut || left.mutable)
-                                        && (!right_mut || right.mutable)
-                                        && common & returned == returned;
+                                    let expected =
+                                        masks.iter().all(|&mask| mask & invocation == invocation)
+                                            && (!left_mut || left.mutable)
+                                            && (!right_mut || right.mutable)
+                                            && common & returned == returned;
                                     let actual = contract.check_call_interval(
                                         &[left, right],
                                         first,
@@ -119,13 +118,14 @@ fn exhaustive_signature_and_origin_admission_matches_relation_oracle() {
             }
             for declared in 0..=2 {
                 for output in variants {
-                    let names_valid = inputs
-                        .iter()
-                        .chain(std::iter::once(&output))
-                        .all(|f| match f.lifetime {
-                            Some(id) => id < declared,
-                            None => true,
-                        });
+                    let names_valid =
+                        inputs
+                            .iter()
+                            .chain(std::iter::once(&output))
+                            .all(|f| match f.lifetime {
+                                Some(id) => id < declared,
+                                None => true,
+                            });
                     let permitted: Vec<_> = inputs
                         .iter()
                         .enumerate()
@@ -146,10 +146,9 @@ fn exhaustive_signature_and_origin_admission_matches_relation_oracle() {
                     );
                     if let Ok(contract) = actual {
                         assert_eq!(contract.allowed_origins(), permitted.as_slice());
-                        let origins: Vec<_> =
-                            std::iter::once(None)
-                                .chain((0..=inputs.len()).map(Some))
-                                .collect();
+                        let origins: Vec<_> = std::iter::once(None)
+                            .chain((0..=inputs.len()).map(Some))
+                            .collect();
                         for &a in &origins {
                             for &b in &origins {
                                 let expected = [a, b].iter().all(|origin| match origin {
