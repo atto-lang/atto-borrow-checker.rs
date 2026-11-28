@@ -518,15 +518,15 @@ pub fn decode_op(value: &Json, at: &str) -> Result<WireOp, WireError> {
             owner: f.u32("owner")?,
             loan: f.u32("loan")?,
         },
+        "WriteThrough" => Op::WriteThrough {
+            owner: f.u32("owner")?,
+            loan: f.u32("loan")?,
+        },
         "CopyThrough" => Op::CopyThrough {
             owner: f.u32("owner")?,
             loan: f.u32("loan")?,
             into: f.u32("into")?,
             detached_proven: f.bool("detachedProven")?,
-        },
-        "WriteThrough" => Op::WriteThrough {
-            owner: f.u32("owner")?,
-            loan: f.u32("loan")?,
         },
         "EndBorrow" => Op::EndBorrow {
             loan: f.u32("loan")?,
@@ -651,6 +651,11 @@ pub fn encode_op(op: &Op) -> Json {
             ("owner", n(owner)),
             ("loan", n(loan)),
         ],
+        Op::WriteThrough { owner, loan } => vec![
+            ("op", s("WriteThrough")),
+            ("owner", n(owner)),
+            ("loan", n(loan)),
+        ],
         Op::CopyThrough {
             owner,
             loan,
@@ -662,11 +667,6 @@ pub fn encode_op(op: &Op) -> Json {
             ("loan", n(loan)),
             ("into", n(into)),
             ("detachedProven", b(detached_proven)),
-        ],
-        Op::WriteThrough { owner, loan } => vec![
-            ("op", s("WriteThrough")),
-            ("owner", n(owner)),
-            ("loan", n(loan)),
         ],
         Op::EndBorrow { loan } => vec![("op", s("EndBorrow")), ("loan", n(loan))],
         Op::Move { from, into } => vec![("op", s("Move")), ("from", n(from)), ("into", n(into))],
