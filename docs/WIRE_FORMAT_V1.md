@@ -23,7 +23,8 @@ is invalid.
 | `Init` | `owner`, `copy`, `send` (booleans: type-checker facts, never guesses) |
 | `Read`, `Write`, `Drop`, `RelocateStorage`, `TaskCaptureCopy`, `TaskCaptureMove`, `ActorHopBorrow`, `ActorSendMove`, `ActorSendCopy` | `owner` |
 | `Borrow` | `owner`, `loan`, `kind` (`Shared` \| `Mutable`) |
-| `WriteThrough` | `owner`, `loan` |
+| `ReadThrough`, `WriteThrough` | `owner`, `loan` (access only through that live loan) |
+| `CopyThrough` | `owner`, `loan`, `into`, `detachedProven` (detached Copy snapshot through a loan) |
 | `EndBorrow` | `loan` |
 | `Move`, `Copy` | `from`, `into` (`into` is a fresh owner id) |
 | `DeepCopy` | `from`, `into`, `graphProven` |

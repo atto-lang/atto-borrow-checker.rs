@@ -248,7 +248,14 @@ fn every_op() -> Vec<Op> {
             loan: 3,
             kind: BorrowKind::Mutable,
         },
+        Op::ReadThrough { owner: 1, loan: 3 },
         Op::WriteThrough { owner: 1, loan: 3 },
+        Op::CopyThrough {
+            owner: 1,
+            loan: 3,
+            into: 7,
+            detached_proven: true,
+        },
         Op::EndBorrow { loan: 3 },
         Op::Move { from: 1, into: 2 },
         Op::Copy { from: 1, into: 2 },
@@ -306,7 +313,7 @@ fn every_op() -> Vec<Op> {
 fn every_op_round_trips_through_the_wire_format() {
     let ops = every_op();
     // Keep this list exhaustive: a new Op variant must be added here.
-    assert_eq!(ops.len(), 28);
+    assert_eq!(ops.len(), 30);
     for op in ops {
         let text = write_json(&encode_op(&op));
         let decoded = decode_op(&parse_json(&text).unwrap(), "op").unwrap();
@@ -603,4 +610,31 @@ fn cross_check_rejects_empty_report() {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("no function records"));
+}
+
+#[test]
+fn engines_beyond_a_canonical_model_limit_are_not_failures() {
+    let corpus = decode_graph_corpus(&parse_json(CORPUS).unwrap()).unwrap();
+    let line = |case: &str, verdict: &str, code: &str| {
+        decode_graph_result(
+            &parse_json(&format!(
+                r#"{{"schema":"atto-borrow-graph-results-v1","backend":"llvm","case":"{case}","verdict":"{verdict}","code":{code}}}"#
+            ))
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    // C18 expects V0's E_CFG_JOIN_UNPROVEN; a join-capable engine accepts it.
+    let results = vec![
+        line("C18", "accept", "null"),
+        line("C19", "reject", r#""E_USE_AFTER_MOVE_OR_DROP""#),
+        line("C03", "accept", "null"),
+    ];
+    let classes = compare_graph_results(&corpus, &results);
+    let get = |id: &str| classes.iter().find(|(c, _)| c == id).unwrap().1.clone();
+    assert_eq!(get("C18"), GraphResultClass::BeyondModel);
+    assert_eq!(get("C19"), GraphResultClass::BeyondModel);
+    assert!(!GraphResultClass::BeyondModel.fails(true));
+    // Ordinary semantic cases are still exact.
+    assert_eq!(get("C03"), GraphResultClass::WrongVerdict);
 }

@@ -470,6 +470,8 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
                 return Err(bad("E_OWNER_ID_REUSED_OR_BUDGET"));
             }
             let traits = source.traits;
+            // Same as Copy: a detached snapshot keeps deep immutability and is never pinned.
+            let frozen = source.frozen;
             let acquisition = next_acquisition(state);
             state.ever_owned.insert(into);
             state.live.insert(
@@ -477,6 +479,8 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
                 Owner {
                     traits,
                     acquisition,
+                    frozen,
+                    pinned: false,
                 },
             );
         }
