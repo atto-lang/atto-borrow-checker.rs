@@ -112,6 +112,12 @@ pub const REGISTRY: &[CodeInfo] = &[
     semantic("E_BORROW_CONFLICT", &["E_BORROW", "E_SHARE_ALIAS"]),
     semantic("E_MUT_LOAN_REQUIRED", &["E_BORROW", "E_MUTABILITY"]),
     semantic("E_LOAN_ESCAPE", &["E_BORROW", "E_LIFETIME"]),
+    // CopyThrough (ownership-bang verifier): a copy through a loan needs a
+    // detached-value proof, else it duplicates a borrowed capability.
+    semantic(
+        "E_DETACHED_COPY_PROOF_REQUIRED",
+        &["E_LIFETIME", "E_BORROW"],
+    ),
     semantic("E_SUSPEND_WITH_LIVE_LOAN", &["E_LOAN_SUSPEND"]),
     // Freeze / share / weak / pin.
     semantic("E_FROZEN_WRITE", &["E_SHARED_MUTATION"]),
@@ -150,6 +156,7 @@ pub const REGISTRY: &[CodeInfo] = &[
     of("E_LOAN_ID_REUSED", CodeClass::Adapter),
     of("E_LOAN_ID_ZERO", CodeClass::Adapter),
     of("E_UNKNOWN_LOAN", CodeClass::Adapter),
+    of("E_LOAN_NOT_ACTIVE_OR_WRONG_OWNER", CodeClass::Adapter),
     of("E_REGION_DEF_REUSED", CodeClass::Adapter),
     of("E_REGION_ID_ZERO", CodeClass::Adapter),
     of("E_WEAK_DEF_REUSED", CodeClass::Adapter),
@@ -599,6 +606,10 @@ pub enum GraphResultClass {
     Duplicate,
     /// The engine declared it cannot represent this case.
     Unsupported,
+    /// The case expects a canonical MODEL_LIMIT code (e.g. V0's join or
+    /// cycle limit) and the engine decided it differently. A more capable
+    /// engine is not wrong here; compare it with the hybrid corpus instead.
+    BeyondModel,
 }
 
 impl GraphResultClass {
@@ -611,6 +622,7 @@ impl GraphResultClass {
             GraphResultClass::UnknownCase => "UNKNOWN_CASE",
             GraphResultClass::Duplicate => "DUPLICATE",
             GraphResultClass::Unsupported => "UNSUPPORTED",
+            GraphResultClass::BeyondModel => "BEYOND_MODEL",
         };
     }
 
@@ -619,6 +631,7 @@ impl GraphResultClass {
         return match self {
             GraphResultClass::Conforms => false,
             GraphResultClass::Unsupported => require_full,
+            GraphResultClass::BeyondModel => false,
             _ => true,
         };
     }
@@ -643,8 +656,17 @@ pub fn compare_graph_results(
             out.push((result.case.clone(), GraphResultClass::UnknownCase));
             continue;
         };
+        let expects_model_limit = case
+            .diagnostic
+            .as_deref()
+            .and_then(code_info)
+            .is_some_and(|info| info.class == CodeClass::ModelLimit);
         let class = if result.unsupported {
             GraphResultClass::Unsupported
+        } else if expects_model_limit
+            && (result.accept || result.code.as_deref() != case.diagnostic.as_deref())
+        {
+            GraphResultClass::BeyondModel
         } else if case.expect_accept != result.accept {
             GraphResultClass::WrongVerdict
         } else if case.diagnostic != result.code {

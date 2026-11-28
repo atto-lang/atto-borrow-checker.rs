@@ -141,7 +141,7 @@ fn lower(program: &Program) -> Option<Result<Lowered, Diagnostic>> {
                         }
                     }
                 }
-                Op::WriteThrough { owner, loan } => {
+                Op::ReadThrough { owner, loan } | Op::WriteThrough { owner, loan } => {
                     referenced.insert(owner);
                     if loan_owner.get(&loan).is_some_and(|o| *o != owner) {
                         return None;
@@ -230,6 +230,7 @@ fn lower(program: &Program) -> Option<Result<Lowered, Diagnostic>> {
                     },
                 }),
                 Op::WriteThrough { loan, .. } => push(cyclic_v1::Op::WriteThrough(loan)),
+                Op::ReadThrough { loan, .. } => push(cyclic_v1::Op::ReadThrough(loan)),
                 Op::EndBorrow { loan } => push(cyclic_v1::Op::EndLoan(loan)),
                 Op::Move { from: src, into } => {
                     push(cyclic_v1::Op::Move(place(src)));
@@ -297,7 +298,10 @@ fn map_error(lowered: &Lowered, error: &cyclic_v1::CheckError) -> Diagnostic {
             Some(Op::WriteThrough { .. }) => "E_MUT_LOAN_REQUIRED",
             _ => "E_BORROW_CONFLICT",
         },
-        Code::LoanNotLive => "E_UNKNOWN_LOAN",
+        Code::LoanNotLive => match op {
+            Some(Op::ReadThrough { .. }) => "E_LOAN_NOT_ACTIVE_OR_WRONG_OWNER",
+            _ => "E_UNKNOWN_LOAN",
+        },
         Code::LoanEscape => "E_LOAN_ESCAPE",
         Code::NotCopy => "E_COPY_PROOF_REQUIRED",
         Code::NotTransferable => match op {

@@ -310,3 +310,32 @@ The corpus is `conformance/graph-cases-hybrid-v1.json` (header `"engine":
 - V0 cannot decide the case, or already agrees on it;
 - over the whole 59-case L1 corpus, the hybrid never changes a verdict that
   V0 decided.
+
+## M2 results: LLVM L1 (atto-source.llvm #1131, 2026-11-28)
+
+`tests/borrow_conformance_l1.sh` in atto-source.llvm feeds both corpora
+(vendored byte-exact, pinned by commit + blob SHA) into `OwnershipCfg.hpp`.
+Every non-conforming verdict must be a listed known difference with a reason.
+
+| Corpus | Conform | Known differences | Unsupported |
+|---|---|---|---|
+| V0 (59) | 14 | 3 | 42 |
+| hybrid (18) | 7 | 5 | 6 |
+
+There are 0 unexplained results. The known differences are all genuine engine
+differences, none of them adapter bugs:
+
+- **Beyond V0's limits (C18, C19).** The engine decides these, and the hybrid
+  agrees. `graph-results` now classes them as `BEYOND_MODEL`, which is not a
+  failure.
+- **Per-path owner-definition uniqueness (C16).** The engine checks
+  uniqueness per path, not globally.
+- **A conservative loan join (H04, H05, H06, H13).** A join with differing live
+  loans is reported as `E_CFG_JOIN_UNPROVEN`. That's the same verdict with a
+  coarser code.
+- **SSA-like places (H15).** The engine cannot re-initialize a place after
+  `Drop`, so it is stricter than canonical for loop-local owners.
+
+The unsupported cases are ops `OwnershipCfg` has no counterpart for (`Write`,
+`WriteThrough`, `Copy`, freeze, pin, weak, task and actor ops). Adding
+`Write`/`WriteThrough`/`Copy` there would close most of them.
