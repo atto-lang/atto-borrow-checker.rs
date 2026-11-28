@@ -1093,6 +1093,16 @@ fn verify_internal(
 /// Versioned typed-MIR producer envelope for differential compiler adapters.
 pub mod mir_v1;
 
+/// Model-only static field/witness admission for copy! and copy!!.
+/// Per-backend codegen, Sendable authentication, real graph cloning and AOT
+/// runtime remain separate and must be independently verified.
+pub mod copy_graph_v1;
+
+/// Model-only bounded graph copy context with per-invocation identity memo,
+/// base/private field traversal and transactional failed-copy cleanup.
+/// Not linked to production guest-Wasm or actor mailboxes.
+pub mod graph_copy_runtime_v1;
+
 /// Typed ownership-bang source-to-MIR inventory and stricter authority gate.
 pub mod ownership_bang_v1;
 
