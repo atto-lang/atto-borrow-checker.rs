@@ -240,3 +240,68 @@ fn snapshot_cannot_be_released_after_commit_or_twice() {
         assert_eq!(check(ops).unwrap_err().code, "E_UNKNOWN_ACTOR_SEND_TICKET");
     }
 }
+
+#[test]
+fn forward_take_prepares_before_endpoint_failure_without_registering() {
+    let plan = plan();
+    let ops = vec![
+        init(false, true),
+        plan.prepare_payload(),
+        plan.discard_unregistered(),
+        Op::Return,
+    ];
+    assert!(check(ops.clone()).unwrap().cleanup_by_exit[&0].is_empty());
+    let mut invalid = ops;
+    invalid.pop();
+    invalid.extend([Op::Read { owner: 1 }, Op::Return]);
+    assert_eq!(check(invalid).unwrap_err().code, "E_USE_AFTER_MOVE_OR_DROP");
+}
+
+#[test]
+fn forward_copy_endpoint_failure_releases_only_snapshot() {
+    let plan = snapshot(SnapshotKind::ValueCopy);
+    let ops = vec![
+        init(true, true),
+        plan.prepare_payload(),
+        plan.discard_unregistered(),
+        Op::Read { owner: 1 },
+        Op::Return,
+    ];
+    assert_eq!(check(ops).unwrap().cleanup_by_exit[&0], vec![1]);
+}
+
+#[test]
+fn register_before_preparation_is_rejected() {
+    let plan = plan();
+    let ops = vec![init(false, true), plan.register(), Op::Return];
+    assert_eq!(check(ops).unwrap_err().code, "E_USE_AFTER_MOVE_OR_DROP");
+}
+
+#[test]
+fn unregistered_cleanup_cannot_dispose_pending_snapshot() {
+    let plan = snapshot(SnapshotKind::ValueCopy);
+    let ops = vec![
+        init(true, true),
+        plan.prepare_payload(),
+        plan.register(),
+        plan.discard_unregistered(),
+        Op::Return,
+    ];
+    assert_eq!(check(ops).unwrap_err().code, "E_ACTOR_SEND_PENDING");
+}
+
+#[test]
+fn split_snapshot_preparation_and_registration_preserve_source() {
+    let plan = snapshot(SnapshotKind::ValueCopy);
+    let ops = vec![
+        init(true, true),
+        plan.prepare_payload(),
+        Op::Read { owner: 1 },
+        plan.register(),
+        Op::Suspend,
+        plan.commit(),
+        Op::Read { owner: 1 },
+        Op::Return,
+    ];
+    assert_eq!(check(ops).unwrap().cleanup_by_exit[&0], vec![1]);
+}
