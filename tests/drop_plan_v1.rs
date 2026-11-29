@@ -264,3 +264,51 @@ fn every_hybrid_accepted_case_has_a_memory_plan() {
         }
     }
 }
+
+#[test]
+fn detached_copy_through_a_loan_inherits_copy_traits() {
+    let program = straight(vec![
+        init(1, true, true),
+        Op::Borrow {
+            owner: 1,
+            loan: 1,
+            kind: atto_borrow_checker::BorrowKind::Shared,
+        },
+        Op::CopyThrough {
+            owner: 1,
+            loan: 1,
+            into: 2,
+            detached_proven: true,
+        },
+        Op::EndBorrow { loan: 1 },
+        Op::Move { from: 2, into: 3 },
+        Op::Return,
+    ]);
+    verify(&program).unwrap();
+    let p = plan(&program).unwrap();
+    assert_eq!(p.strategy, MemoryStrategy::Static);
+    assert!(p.exit_drops[&0].is_empty());
+}
+
+#[test]
+fn deep_copy_retains_source_traits_and_noncopy_cleanup() {
+    let program = straight(vec![
+        init(1, true, true),
+        init(2, false, false),
+        Op::DeepCopy {
+            from: 1,
+            into: 3,
+            graph_proven: true,
+        },
+        Op::DeepCopy {
+            from: 2,
+            into: 4,
+            graph_proven: true,
+        },
+        Op::Move { from: 3, into: 5 },
+        Op::Return,
+    ]);
+    verify(&program).unwrap();
+    let p = plan(&program).unwrap();
+    assert_eq!(p.exit_drops[&0], drops(&[(4, false), (2, false)]));
+}
