@@ -15,7 +15,11 @@ pub struct TakeEscrow {
 }
 
 impl TakeEscrow {
-    pub fn new(source: OwnerId, escrow: OwnerId, ticket: SendTicketId) -> Result<Self, &'static str> {
+    pub fn new(
+        source: OwnerId,
+        escrow: OwnerId,
+        ticket: SendTicketId,
+    ) -> Result<Self, &'static str> {
         if source == 0 || escrow == 0 || ticket == 0 || source == escrow {
             return Err("E_CHANNEL_ESCROW_ID");
         }
@@ -92,7 +96,12 @@ impl SnapshotEscrow {
         ticket: SendTicketId,
         kind: SnapshotKind,
     ) -> Result<Self, &'static str> {
-        if matches!(kind, SnapshotKind::DeepCopy { graph_proven: false }) {
+        if matches!(
+            kind,
+            SnapshotKind::DeepCopy {
+                graph_proven: false
+            }
+        ) {
             return Err("E_DEEP_COPY_PROOF_REQUIRED");
         }
         Ok(Self {
@@ -145,4 +154,3 @@ impl SnapshotEscrow {
         ]
     }
 }
-
