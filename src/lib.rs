@@ -1122,3 +1122,6 @@ pub mod hybrid_v1;
 
 /// Drop elaboration and memory strategy (zero-GC bridge for AOT backends).
 pub mod drop_plan_v1;
+
+/// Restricted explicit channel move escrow lowering for independently checked CFGs.
+pub mod channel_send_v1;
