@@ -60,6 +60,28 @@ pub fn project(
     mir: &MirFunction,
     evidence: &Evidence,
 ) -> Result<DiagnosticProjection, BridgeError> {
+    // Apply the diagnostic-specific cap before traversing caller fact rows
+    // or asking the broader canonical envelope validator to clone a CFG.
+    if mir.blocks.is_empty()
+        || mir.blocks.len() > 4096
+        || evidence.instruction_facts.is_empty()
+        || evidence.instruction_facts.len() > 4096
+        || evidence.phi_edges.len() > 16_384
+    {
+        return Err(BridgeError::Invalid("E_DIAGNOSTIC_BUDGET_OR_INVENTORY"));
+    }
+    let mut instruction_count = 0usize;
+    for block in &mir.blocks {
+        instruction_count = instruction_count
+            .checked_add(block.instructions.len())
+            .ok_or(BridgeError::Invalid("E_DIAGNOSTIC_BUDGET_OR_INVENTORY"))?;
+        if instruction_count > 4096 {
+            return Err(BridgeError::Invalid("E_DIAGNOSTIC_BUDGET_OR_INVENTORY"));
+        }
+    }
+    if instruction_count != evidence.instruction_facts.len() {
+        return Err(BridgeError::Invalid("E_DIAGNOSTIC_BUDGET_OR_INVENTORY"));
+    }
     // Bound nested, caller-owned fact arrays BEFORE any copy/solver work.
     // A 4096-row instruction census can otherwise hide millions of origins.
     let mut fact_count = evidence.phi_edges.len();
@@ -75,14 +97,6 @@ pub fn project(
     // Enforce typed MIR contract, source ID inventory, effect agreement, and
     // claimed provenance next. This does not authenticate the producer.
     mir_v1::validate_and_lower(mir).map_err(BridgeError::Mir)?;
-    let instruction_count: usize = mir.blocks.iter().map(|b| b.instructions.len()).sum();
-    if instruction_count == 0
-        || instruction_count > 4096
-        || instruction_count != evidence.instruction_facts.len()
-        || evidence.phi_edges.len() > 16_384
-    {
-        return Err(BridgeError::Invalid("E_DIAGNOSTIC_BUDGET_OR_INVENTORY"));
-    }
     let mut facts_by_instruction = BTreeMap::new();
     for facts in &evidence.instruction_facts {
         if facts.instruction_id == 0
