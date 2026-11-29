@@ -333,6 +333,21 @@ fn static_exit_order(
 /// Compute the drop plan of an ownership-safe graph. Fails closed on
 /// malformed CFGs (unknown entry or successor) and on analysis budgets.
 pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
+    // Bound direct callers before building the index or traversing edges.
+    if program.blocks.is_empty() || program.blocks.len() > crate::MAX_BLOCKS {
+        return Err("E_CFG_BUDGET");
+    }
+    let mut edges = 0usize;
+    let mut operations = 0usize;
+    for block in &program.blocks {
+        edges = edges.saturating_add(block.successors.len());
+        operations = operations.saturating_add(block.operations.len());
+        if edges > crate::MAX_EDGES || operations > crate::MAX_OPERATIONS
+            || block.operations.len() > crate::MAX_OPERATIONS_PER_BLOCK
+        {
+            return Err("E_CFG_BUDGET");
+        }
+    }
     let index: BTreeMap<BlockId, usize> = program
         .blocks
         .iter()
@@ -445,4 +460,21 @@ pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
         shared_regions: facts.regions,
         strategy,
     });
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn opposite_acquisition_orders_cannot_be_fixed_by_drop_flags() {
+        let paths = BTreeSet::from([vec![1, 2], vec![2, 1]]);
+        assert_eq!(static_exit_order(&paths), Err("E_DROP_ORDER_PATH_DEPENDENT"));
+    }
+
+    #[test]
+    fn compatible_partial_orders_have_a_common_cleanup_order() {
+        let paths = BTreeSet::from([vec![1, 2], vec![2, 3], vec![1, 3]]);
+        assert_eq!(static_exit_order(&paths), Ok(vec![3, 2, 1]));
+    }
 }
