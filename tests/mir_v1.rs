@@ -330,3 +330,51 @@ fn oversized_block_operation_vector_is_rejected_before_lowering() {
     mir.blocks[0].instructions = vec![instruction(1, Effect::Control, Op::Return); 1025];
     reject_invalid(&mir, "E_MIR_CFG_BUDGET");
 }
+
+#[test]
+fn paired_send_mir_requires_actor_effect_and_strict_settlement() {
+    use atto_borrow_checker::mir_v1::verify_mir_paired_sends_v1;
+    use atto_borrow_checker::wire_v1::{decode_mir, encode_mir};
+
+    let mut mir = good();
+    mir.expected_instruction_ids.extend([3, 4]);
+    if let Op::Init { traits, .. } = &mut mir.blocks[0].instructions[0].operation {
+        traits.is_send = true;
+    }
+    mir.blocks[0].instructions.splice(
+        1..1,
+        [
+            instruction(
+                3,
+                Effect::ActorBoundary,
+                Op::ActorSendPrepare {
+                    owner: 1,
+                    ticket: 7,
+                },
+            ),
+            instruction(
+                4,
+                Effect::ActorBoundary,
+                Op::ActorSendCommitOwned {
+                    owner: 1,
+                    ticket: 7,
+                },
+            ),
+        ],
+    );
+    assert!(verify_mir_paired_sends_v1(&mir).unwrap().cleanup_by_exit[&0].is_empty());
+    let encoded = encode_mir(&mir);
+    let _decoded = decode_mir(&encoded, "paired").unwrap();
+    mir.blocks[0].instructions[2].effect = Effect::Ownership;
+    assert_eq!(
+        verify_mir_paired_sends_v1(&mir),
+        Err(MirError::Invalid("E_MIR_EFFECT_MISMATCH"))
+    );
+    mir.blocks[0].instructions[2].effect = Effect::ActorBoundary;
+    mir.blocks[0].instructions[2].operation = Op::ActorSendCommit { ticket: 7 };
+    assert!(verify_mir(&mir).is_ok());
+    match verify_mir_paired_sends_v1(&mir).unwrap_err() {
+        MirError::Unsafe(d) => assert_eq!(d.code, "E_CHANNEL_SEND_PAIRED_REQUIRED"),
+        _ => panic!("expected strict paired-settlement rejection"),
+    }
+}

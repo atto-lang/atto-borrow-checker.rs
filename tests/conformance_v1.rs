@@ -294,6 +294,14 @@ fn every_op() -> Vec<Op> {
         },
         Op::ActorSendCommit { ticket: 6 },
         Op::ActorSendAbort { ticket: 6 },
+        Op::ActorSendCommitOwned {
+            owner: 1,
+            ticket: 6,
+        },
+        Op::ActorSendAbortOwned {
+            owner: 1,
+            ticket: 6,
+        },
         Op::ActorSendMove { owner: 1 },
         Op::ActorSendCopy { owner: 1 },
         Op::PublishFrozen {

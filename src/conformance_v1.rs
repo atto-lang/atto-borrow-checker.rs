@@ -168,6 +168,8 @@ pub const REGISTRY: &[CodeInfo] = &[
     of("E_SEND_TICKET_ID_ZERO", CodeClass::Adapter),
     of("E_SEND_TICKET_REUSED", CodeClass::Adapter),
     of("E_UNKNOWN_ACTOR_SEND_TICKET", CodeClass::Adapter),
+    of("E_CHANNEL_SEND_OWNER_MISMATCH", CodeClass::Adapter),
+    of("E_CHANNEL_SEND_PAIRED_REQUIRED", CodeClass::Adapter),
     // MIR V1 envelope.
     of("E_MIR_VERSION", CodeClass::Adapter),
     of("E_MIR_PRODUCER", CodeClass::Adapter),
