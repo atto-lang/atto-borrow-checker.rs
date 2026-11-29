@@ -326,3 +326,75 @@ fn deep_copy_retains_source_traits_and_noncopy_cleanup() {
     let p = plan(&program).unwrap();
     assert_eq!(p.exit_drops[&0], drops(&[(4, false), (2, false)]));
 }
+
+#[test]
+fn detached_copy_destinations_are_unique_across_disjoint_exit_paths() {
+    let copy = Op::CopyThrough {
+        owner: 1,
+        loan: 1,
+        into: 2,
+        detached_proven: true,
+    };
+    let graph = |right: Op| Program {
+        entry: 0,
+        blocks: vec![
+            block(
+                0,
+                vec![
+                    init(1, true, true),
+                    Op::Borrow {
+                        owner: 1,
+                        loan: 1,
+                        kind: atto_borrow_checker::BorrowKind::Shared,
+                    },
+                ],
+                vec![1, 2],
+            ),
+            block(
+                1,
+                vec![copy.clone(), Op::EndBorrow { loan: 1 }, Op::Return],
+                vec![],
+            ),
+            block(
+                2,
+                vec![right, Op::EndBorrow { loan: 1 }, Op::Return],
+                vec![],
+            ),
+        ],
+    };
+    // The two alternatives never execute together, but the canonical MIR
+    // contract requires unique lexical destination definitions, not merely
+    // path-local freshness. Cross-operation reuse is forbidden as well.
+    for right in [copy.clone(), init(2, false, false)] {
+        let error = verify(&graph(right)).unwrap_err();
+        assert_eq!(error.code, "E_OWNER_DEF_REUSED");
+    }
+    let positive = graph(Op::CopyThrough {
+        owner: 1,
+        loan: 1,
+        into: 3,
+        detached_proven: true,
+    });
+    verify(&positive).unwrap();
+}
+
+#[test]
+fn detached_copy_cannot_mint_zero_owner_identity() {
+    let program = straight(vec![
+        init(1, true, true),
+        Op::Borrow {
+            owner: 1,
+            loan: 1,
+            kind: atto_borrow_checker::BorrowKind::Shared,
+        },
+        Op::CopyThrough {
+            owner: 1,
+            loan: 1,
+            into: 0,
+            detached_proven: true,
+        },
+        Op::EndBorrow { loan: 1 },
+        Op::Return,
+    ]);
+    assert_eq!(verify(&program).unwrap_err().code, "E_OWNER_ID_ZERO");
+}
