@@ -30,19 +30,34 @@ impl TakeEscrow {
         })
     }
 
-    /// Must be emitted once on the unconditional explicit-take path.
-    /// The canonical verifier rejects active loans and non-Send payloads.
+    /// Evaluate the payload ownership operation, before any send registration.
+    /// For value-first syntax the endpoint expression follows this operation.
+    pub fn prepare_payload(self) -> Op {
+        Op::Move {
+            from: self.source,
+            into: self.escrow,
+        }
+    }
+
+    /// Register only after both operand evaluations have completed successfully.
+    /// The canonical verifier requires a live Send owner and no active loan.
+    pub fn register(self) -> Op {
+        Op::ActorSendPrepare {
+            owner: self.escrow,
+            ticket: self.ticket,
+        }
+    }
+
+    /// Cleanup if the endpoint expression fails before registration.
+    /// This is not an admission abort and does not restore the source place.
+    pub fn discard_unregistered(self) -> Op {
+        Op::Drop { owner: self.escrow }
+    }
+
+    /// Convenience for a pre-evaluated endpoint with no intervening effects.
+    /// Do not use this to reorder the endpoint expression in value-first syntax.
     pub fn prepare(self) -> [Op; 2] {
-        [
-            Op::Move {
-                from: self.source,
-                into: self.escrow,
-            },
-            Op::ActorSendPrepare {
-                owner: self.escrow,
-                ticket: self.ticket,
-            },
-        ]
+        [self.prepare_payload(), self.register()]
     }
 
     /// Only on the actual successful admission edge.
@@ -110,26 +125,32 @@ impl SnapshotEscrow {
         })
     }
 
-    /// Prepare the independent snapshot before reserving it for admission.
+    /// Prepare the independent snapshot before evaluating a later endpoint.
     /// Default sends must select ValueCopy only after proving Copy semantics.
-    pub fn prepare(self) -> [Op; 2] {
+    pub fn prepare_payload(self) -> Op {
         let from = self.escrow.source;
         let into = self.escrow.escrow;
-        let snapshot = match self.kind {
+        match self.kind {
             SnapshotKind::ValueCopy => Op::Copy { from, into },
             SnapshotKind::DeepCopy { graph_proven } => Op::DeepCopy {
                 from,
                 into,
                 graph_proven,
             },
-        };
-        [
-            snapshot,
-            Op::ActorSendPrepare {
-                owner: into,
-                ticket: self.escrow.ticket,
-            },
-        ]
+        }
+    }
+
+    pub fn register(self) -> Op {
+        self.escrow.register()
+    }
+
+    pub fn discard_unregistered(self) -> Op {
+        self.escrow.discard_unregistered()
+    }
+
+    /// Convenience for a pre-evaluated endpoint with no intervening effects.
+    pub fn prepare(self) -> [Op; 2] {
+        [self.prepare_payload(), self.register()]
     }
 
     pub fn commit(self) -> Op {
