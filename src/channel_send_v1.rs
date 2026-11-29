@@ -1,4 +1,4 @@
-//! Restricted V0 lowering witness for explicit channel `take!`.
+//! Restricted V0 lowering witnesses for channel ownership escrow.
 //! Compiler adapters must independently prove endpoint typing, payload/domain
 //! admissibility, generation fencing and correspondence to actual CFG edges.
 //! These events are NOT runtime admission, channel ABI or source certification.
@@ -15,11 +15,7 @@ pub struct TakeEscrow {
 }
 
 impl TakeEscrow {
-    pub fn new(
-        source: OwnerId,
-        escrow: OwnerId,
-        ticket: SendTicketId,
-    ) -> Result<Self, &'static str> {
+    pub fn new(source: OwnerId, escrow: OwnerId, ticket: SendTicketId) -> Result<Self, &'static str> {
         if source == 0 || escrow == 0 || ticket == 0 || source == escrow {
             return Err("E_CHANNEL_ESCROW_ID");
         }
@@ -150,8 +146,3 @@ impl SnapshotEscrow {
     }
 }
 
-/// Ordinary queued channels cannot retain a transient loan. The frontend
-/// must not fall back to implicit function-argument borrowing.
-pub fn reject_ordinary_channel_borrow() -> Result<(), &'static str> {
-    Err("E_CHANNEL_BORROW_ESCAPE")
-}
