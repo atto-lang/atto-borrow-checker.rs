@@ -343,7 +343,10 @@ fn checked_settlement_rejects_swapped_pending_owner_and_ticket() {
     ] {
         let mut ops = entry.clone();
         ops.extend([operation, Op::Return]);
-        assert_eq!(check(ops).unwrap_err().code, "E_CHANNEL_SEND_OWNER_MISMATCH");
+        assert_eq!(
+            check(ops).unwrap_err().code,
+            "E_CHANNEL_SEND_OWNER_MISMATCH"
+        );
     }
     entry.push(first.commit());
     entry.extend(second.recover(7).unwrap());
