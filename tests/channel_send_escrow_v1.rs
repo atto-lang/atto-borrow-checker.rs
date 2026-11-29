@@ -174,11 +174,7 @@ fn snapshot_recovery_preserves_both_source_and_returned_copy() {
     let mut ops = vec![init(true, true)];
     ops.extend(plan.prepare());
     ops.extend(plan.recover(4).unwrap());
-    ops.extend([
-        Op::Read { owner: 1 },
-        Op::Read { owner: 4 },
-        Op::Return,
-    ]);
+    ops.extend([Op::Read { owner: 1 }, Op::Read { owner: 4 }, Op::Return]);
     assert_eq!(check(ops).unwrap().cleanup_by_exit[&0], vec![4, 1]);
 }
 
@@ -195,7 +191,14 @@ fn failed_snapshot_discard_does_not_drop_source() {
 #[test]
 fn deep_copy_requires_proof_and_retains_noncopy_source() {
     assert_eq!(
-        SnapshotEscrow::new(1, 2, 3, SnapshotKind::DeepCopy { graph_proven: false }),
+        SnapshotEscrow::new(
+            1,
+            2,
+            3,
+            SnapshotKind::DeepCopy {
+                graph_proven: false
+            }
+        ),
         Err("E_DEEP_COPY_PROOF_REQUIRED")
     );
     let plan = snapshot(SnapshotKind::DeepCopy { graph_proven: true });
