@@ -862,7 +862,14 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
 /// An independently validated, immutable typed compiler IR is required before
 /// invoking this API. Unproven syntax or effects must fail closed in the frontend.
 pub fn verify(program: &Program) -> Result<Proof, Diagnostic> {
-    verify_internal(program, None)
+    verify_internal(program, None, false)
+}
+
+/// Strict paired-settlement profile for channel/actor send adapters.
+/// Legacy direct-send and ticket-only settlement events are not admitted.
+/// This verifies ownership events, not source completeness or runtime ABI.
+pub fn verify_paired_sends_v1(program: &Program) -> Result<Proof, Diagnostic> {
+    verify_internal(program, None, true)
 }
 
 /// An opt-in observation hook integrated into the canonical verification loop.
@@ -876,12 +883,13 @@ pub fn verify_with_shadow_v0(
     program: &Program,
     sink: &mut dyn FnMut(ShadowEventV0) -> Result<(), Diagnostic>,
 ) -> Result<Proof, Diagnostic> {
-    verify_internal(program, Some(sink))
+    verify_internal(program, Some(sink), false)
 }
 
 fn verify_internal(
     program: &Program,
     sink: Option<&mut dyn FnMut(ShadowEventV0) -> Result<(), Diagnostic>>,
+    require_paired_sends: bool,
 ) -> Result<Proof, Diagnostic> {
     let structural = |code| Diagnostic::at(code, program.entry, 0);
     if program.blocks.is_empty() || program.blocks.len() > MAX_BLOCKS {
@@ -929,6 +937,22 @@ fn verify_internal(
     let mut weak_definitions = BTreeSet::new();
     for block in blocks.values() {
         for (index, op) in block.operations.iter().enumerate() {
+            // Check the complete bounded inventory, not just the executed path.
+            if require_paired_sends
+                && matches!(
+                    op,
+                    Op::ActorSendCommit { .. }
+                        | Op::ActorSendAbort { .. }
+                        | Op::ActorSendMove { .. }
+                        | Op::ActorSendCopy { .. }
+                )
+            {
+                return Err(Diagnostic::at(
+                    "E_CHANNEL_SEND_PAIRED_REQUIRED",
+                    block.id,
+                    index,
+                ));
+            }
             let owner = match op {
                 Op::Init { owner, .. } => Some(*owner),
                 Op::Move { into, .. }
