@@ -62,9 +62,22 @@ impl TakeEscrow {
 
     /// Only on the actual successful admission edge.
     pub fn commit(self) -> Op {
-        Op::ActorSendCommit {
+        Op::ActorSendCommitOwned {
+            owner: self.escrow,
             ticket: self.ticket,
         }
+    }
+
+    /// Non-returning rejection/cancellation: release the matching ticket
+    /// before disposing of its prepared owner. Never resurrect the source.
+    pub fn discard(self) -> [Op; 2] {
+        [
+            Op::ActorSendAbortOwned {
+                owner: self.escrow,
+                ticket: self.ticket,
+            },
+            Op::Drop { owner: self.escrow },
+        ]
     }
 
     /// Only on a precommit rejection/cancellation edge that returns ownership.
@@ -75,7 +88,8 @@ impl TakeEscrow {
             return Err("E_CHANNEL_RECOVERY_ID");
         }
         Ok([
-            Op::ActorSendAbort {
+            Op::ActorSendAbortOwned {
+                owner: self.escrow,
                 ticket: self.ticket,
             },
             Op::Move {
@@ -165,13 +179,6 @@ impl SnapshotEscrow {
     /// Release a failed snapshot when the checked endpoint contract does not
     /// return it. Only emit on an independently established precommit edge.
     pub fn discard(self) -> [Op; 2] {
-        [
-            Op::ActorSendAbort {
-                ticket: self.escrow.ticket,
-            },
-            Op::Drop {
-                owner: self.escrow.escrow,
-            },
-        ]
+        self.escrow.discard()
     }
 }
