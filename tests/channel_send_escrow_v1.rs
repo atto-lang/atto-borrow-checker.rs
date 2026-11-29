@@ -336,10 +336,22 @@ fn checked_settlement_rejects_swapped_pending_owner_and_ticket() {
     entry.extend(first.prepare());
     entry.extend(second.prepare());
     for operation in [
-        Op::ActorSendCommitOwned { owner: 2, ticket: 6 },
-        Op::ActorSendAbortOwned { owner: 5, ticket: 3 },
-        Op::ActorSendCommitOwned { owner: 1, ticket: 3 },
-        Op::ActorSendAbortOwned { owner: 0, ticket: 6 },
+        Op::ActorSendCommitOwned {
+            owner: 2,
+            ticket: 6,
+        },
+        Op::ActorSendAbortOwned {
+            owner: 5,
+            ticket: 3,
+        },
+        Op::ActorSendCommitOwned {
+            owner: 1,
+            ticket: 3,
+        },
+        Op::ActorSendAbortOwned {
+            owner: 0,
+            ticket: 6,
+        },
     ] {
         let mut ops = entry.clone();
         ops.extend([operation, Op::Return]);
@@ -364,10 +376,7 @@ fn checked_settlement_never_uses_an_unregistered_ticket() {
             operation,
             Op::Return,
         ];
-        assert_eq!(
-            check(ops).unwrap_err().code,
-            "E_UNKNOWN_ACTOR_SEND_TICKET"
-        );
+        assert_eq!(check(ops).unwrap_err().code, "E_UNKNOWN_ACTOR_SEND_TICKET");
     }
 }
 

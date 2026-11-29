@@ -1,5 +1,7 @@
 //! Bounded differential test of the actual canonical verifier, not a runtime proof.
-use atto_borrow_checker::{verify_paired_sends_v1, Block, Op, OwnerId, Program, SendTicketId, Traits};
+use atto_borrow_checker::{
+    verify_paired_sends_v1, Block, Op, OwnerId, Program, SendTicketId, Traits,
+};
 
 #[derive(Clone, Copy, Debug)]
 enum Event {
@@ -137,7 +139,7 @@ fn paired_settlement_matches_independent_linear_oracle() {
     let mut counts = [0; 2];
     walk(&alphabet, &mut Vec::new(), 4, &mut counts);
     assert_eq!(counts.iter().sum::<usize>(), 30_941);
-    assert!(counts[0] > 0 && counts[1] > 0);
+    assert_eq!(counts, [30_685, 256]);
     eprintln!(
         "PAIRED_SETTLEMENT_LINEAR: rejected={} accepted={}",
         counts[0], counts[1]

@@ -766,8 +766,7 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
                 .ok_or_else(|| bad("E_UNKNOWN_ACTOR_SEND_TICKET"))?;
             // The untouched sender owner is usable again only on this path.
         }
-        Op::ActorSendCommitOwned { owner, ticket }
-        | Op::ActorSendAbortOwned { owner, ticket } => {
+        Op::ActorSendCommitOwned { owner, ticket } | Op::ActorSendAbortOwned { owner, ticket } => {
             // Check the association before mutating either owner or ticket.
             // Settlement deliberately bypasses the normal pending-owner
             // access prohibition, but may not address a different owner.
