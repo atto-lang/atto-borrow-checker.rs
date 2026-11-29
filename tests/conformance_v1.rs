@@ -321,7 +321,7 @@ fn every_op() -> Vec<Op> {
 fn every_op_round_trips_through_the_wire_format() {
     let ops = every_op();
     // Keep this list exhaustive: a new Op variant must be added here.
-    assert_eq!(ops.len(), 30);
+    assert_eq!(ops.len(), 32);
     for op in ops {
         let text = write_json(&encode_op(&op));
         let decoded = decode_op(&parse_json(&text).unwrap(), "op").unwrap();
