@@ -118,3 +118,18 @@ The output is JSON Lines, one classified line per record, ending with a
 `summary` line. Exit status is 0 when conformant, 1 when not, and 2 on an
 input error. Empty reports are input errors. An unsupported MIR effect
 still requires a valid instruction inventory.
+
+## Memory plan (zero-GC)
+
+For a canonically accepted function, `verify-mir` output and each
+`cross-check` record carry `memory`. It is `null` when the function was
+rejected or not exported. The plan is computed by `src/drop_plan_v1.rs`, and
+the strategy is explained in `docs/ZERO_GC_AOT_PLAN.md`.
+
+```json
+"memory": {"strategy": "STATIC" | "STATIC_WITH_FLAGS" | "REGION_MANAGED",
+           "exitDrops": {"<exit block>": [{"owner": 2, "flagged": false}, ...]},
+           "flaggedOwners": [...], "transferred": [...], "sharedRegions": [...]}
+```
+
+The `cross-check` summary adds `memoryStrategies` (a count per strategy).

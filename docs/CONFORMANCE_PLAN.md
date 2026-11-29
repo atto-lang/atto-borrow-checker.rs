@@ -252,6 +252,13 @@ Also note that `cargo test` on atto-source.rs main does not compile: several
 `tests/*.rs` still `use oreslang_source_rs`. Per-target runs are needed
 until that is fixed.
 
+## M5: zero-GC memory plans
+
+For every accepted function, the checker emits a drop plan (`src/drop_plan_v1.rs`)
+that backends use to free memory without a tracing GC, in fully AOT-compiled
+code. See [`ZERO_GC_AOT_PLAN.md`](ZERO_GC_AOT_PLAN.md). On atto-source.rs main,
+all 397 canonically accepted fixture functions are `STATIC`.
+
 ## Hybrid canonical verdict (M3, `src/hybrid_v1.rs`)
 
 V0 rejects every divergent join (`E_CFG_JOIN_UNPROVEN`) and every cycle

@@ -188,8 +188,18 @@ fn cmd_graph_results(
 fn cmd_verify_mir(path: &str) -> Result<bool, String> {
     let doc = parse_doc(path)?;
     let mir = wire_v1::decode_mir(&doc, "").map_err(|e| format!("{path}: {e}"))?;
-    let verdict = conformance_v1::verdict_for_mir(&mir);
-    println!("{}", write_json(&verdict.to_json()));
+    let (verdict, engine) = conformance_v1::verdict_for_mir_with(&mir, EngineMode::Hybrid);
+    let mut json = canonical_json(&verdict, engine);
+    let memory = conformance_v1::memory_plan(&verdict, &conformance_v1::program_of_mir(&mir));
+    if let Json::Obj(fields) = &mut json {
+        fields.push((
+            "memory".to_string(),
+            memory
+                .as_ref()
+                .map_or(Json::Null, conformance_v1::memory_json),
+        ));
+    }
+    println!("{}", write_json(&json));
     return Ok(verdict.is_accept());
 }
 
@@ -203,6 +213,7 @@ fn canonical_json(verdict: &Verdict, engine: Engine) -> Json {
 
 fn cmd_cross_check(path: &str, policy: CrossPolicy, mode: EngineMode) -> Result<bool, String> {
     let mut cyclic_decided = 0u64;
+    let mut strategies: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut per_backend: BTreeMap<String, BTreeMap<&'static str, u64>> = BTreeMap::new();
     let mut failures = 0u64;
@@ -211,6 +222,16 @@ fn cmd_cross_check(path: &str, policy: CrossPolicy, mode: EngineMode) -> Result<
         let record = decode_backend_record(&value).map_err(|e| format!("{path}:{line}: {e}"))?;
         records += 1;
         let (canonical, class) = cross_check_with(&record, mode);
+        // Zero-GC plan for every canonically accepted exported function.
+        let memory = match (&canonical, record.mir.as_ref()) {
+            (Some((verdict, _)), Ok(mir)) => {
+                conformance_v1::memory_plan(verdict, &conformance_v1::program_of_mir(mir))
+            }
+            _ => None,
+        };
+        if let Some(plan) = &memory {
+            *strategies.entry(plan.strategy.name()).or_default() += 1;
+        }
         if matches!(canonical, Some((_, Engine::CyclicV1))) {
             cyclic_decided += 1;
         }
@@ -254,6 +275,12 @@ fn cmd_cross_check(path: &str, policy: CrossPolicy, mode: EngineMode) -> Result<
                         .map_or(Json::Null, |(v, e)| canonical_json(v, *e)),
                 ),
                 (
+                    "memory",
+                    memory
+                        .as_ref()
+                        .map_or(Json::Null, conformance_v1::memory_json),
+                ),
+                (
                     "mirUnavailable",
                     opt_s(record.mir.as_ref().err().map(String::as_str)),
                 ),
@@ -284,6 +311,7 @@ fn cmd_cross_check(path: &str, policy: CrossPolicy, mode: EngineMode) -> Result<
                     }),
                 ),
                 ("decidedByCyclicV1", Json::Int(cyclic_decided)),
+                ("memoryStrategies", counts_json(&strategies)),
                 ("counts", counts_json(&counts)),
                 (
                     "byBackend",
