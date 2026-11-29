@@ -902,6 +902,7 @@ fn verify_internal(
                 Op::Move { into, .. }
                 | Op::Copy { into, .. }
                 | Op::DeepCopy { into, .. }
+                | Op::CopyThrough { into, .. }
                 | Op::Freeze { into, .. } => Some(*into),
                 _ => None,
             };
