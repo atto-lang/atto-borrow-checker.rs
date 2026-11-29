@@ -15,6 +15,7 @@
 //! guest execution or certification: a model-level AGREE says the backend's
 //! exported graph and verdict are consistent, not that its codegen is safe.
 
+use crate::drop_plan_v1;
 use crate::hybrid_v1::{self, Engine};
 use crate::mir_v1::{self, MirError};
 use crate::wire_v1::{self, Fields, Json, WireError, WireGraph, WireMir, UNSUPPORTED_EFFECT};
@@ -374,25 +375,73 @@ pub fn verdict_for_mir_with(mir: &WireMir, mode: EngineMode) -> (Verdict, Engine
     if mode == EngineMode::V0 || !mir.unsupported.is_empty() {
         return (v0, Engine::V0);
     }
-    return hybrid_step(v0, || {
-        Some(crate::Program {
-            entry: mir.function.entry,
-            blocks: mir
-                .function
-                .blocks
-                .iter()
-                .map(|block| crate::Block {
-                    id: block.id,
-                    operations: block
-                        .instructions
+    return hybrid_step(v0, || Some(program_of_mir(mir)));
+}
+
+/// The canonical ownership program carried by a MIR function.
+pub fn program_of_mir(mir: &WireMir) -> crate::Program {
+    return crate::Program {
+        entry: mir.function.entry,
+        blocks: mir
+            .function
+            .blocks
+            .iter()
+            .map(|block| crate::Block {
+                id: block.id,
+                operations: block
+                    .instructions
+                    .iter()
+                    .map(|i| i.operation.clone())
+                    .collect(),
+                successors: block.successors.clone(),
+            })
+            .collect(),
+    };
+}
+
+/// Zero-GC memory plan for a canonically ACCEPTED program (None otherwise
+/// or when the plan fails closed). See `drop_plan_v1`.
+pub fn memory_plan(verdict: &Verdict, program: &crate::Program) -> Option<drop_plan_v1::DropPlan> {
+    if !verdict.is_accept() {
+        return None;
+    }
+    return drop_plan_v1::plan(program).ok();
+}
+
+pub fn memory_json(plan: &drop_plan_v1::DropPlan) -> Json {
+    let ints = |set: &std::collections::BTreeSet<u32>| {
+        Json::Arr(set.iter().map(|&v| Json::Int(u64::from(v))).collect())
+    };
+    let exits = plan
+        .exit_drops
+        .iter()
+        .map(|(block, drops)| {
+            (
+                block.to_string(),
+                Json::Arr(
+                    drops
                         .iter()
-                        .map(|i| i.operation.clone())
+                        .map(|d| {
+                            Json::Obj(vec![
+                                ("owner".to_string(), Json::Int(u64::from(d.owner))),
+                                ("flagged".to_string(), Json::Bool(d.flagged)),
+                            ])
+                        })
                         .collect(),
-                    successors: block.successors.clone(),
-                })
-                .collect(),
+                ),
+            )
         })
-    });
+        .collect();
+    return Json::Obj(vec![
+        (
+            "strategy".to_string(),
+            Json::Str(plan.strategy.name().to_string()),
+        ),
+        ("exitDrops".to_string(), Json::Obj(exits)),
+        ("flaggedOwners".to_string(), ints(&plan.flagged_owners)),
+        ("transferred".to_string(), ints(&plan.transferred)),
+        ("sharedRegions".to_string(), ints(&plan.shared_regions)),
+    ]);
 }
 
 // ---------------------------------------------------------------------------
