@@ -145,3 +145,57 @@ fn paired_settlement_matches_independent_linear_oracle() {
         counts[0], counts[1]
     );
 }
+
+#[test]
+fn paired_wire_roundtrip_preserves_both_identities() {
+    use atto_borrow_checker::wire_v1::{decode_op, encode_op, parse_json, WireOp};
+    for op in [operation(Event::Commit(0, 0)), operation(Event::Abort(1, 1))] {
+        match decode_op(&encode_op(&op), "test").unwrap() {
+            WireOp::Op(decoded) => assert_eq!(decoded, op),
+            WireOp::UnknownEffect { .. } => panic!("paired event lost"),
+        }
+    }
+    let missing_owner = parse_json(r#"{"op":"ActorSendCommitOwned","ticket":3}"#).unwrap();
+    assert!(decode_op(&missing_owner, "test").is_err());
+}
+
+#[test]
+fn drop_plan_releases_only_matching_escrow() {
+    use atto_borrow_checker::drop_plan_v1::{plan, ExitDrop};
+    let mut operations = vec![
+        Op::Init {
+            owner: 2,
+            traits: Traits {
+                is_copy: false,
+                is_send: true,
+            },
+        },
+        Op::ActorSendPrepare {
+            owner: 2,
+            ticket: 3,
+        },
+    ];
+    for event in [Event::Commit(0, 0), Event::Abort(0, 0), Event::Commit(1, 0)] {
+        operations.truncate(2);
+        operations.extend([operation(event), Op::Return]);
+        let result = plan(&Program {
+            entry: 0,
+            blocks: vec![Block {
+                id: 0,
+                operations: operations.clone(),
+                successors: vec![],
+            }],
+        });
+        match event {
+            Event::Commit(0, 0) => assert!(result.unwrap().exit_drops[&0].is_empty()),
+            Event::Abort(0, 0) => assert_eq!(
+                result.unwrap().exit_drops[&0],
+                vec![ExitDrop {
+                    owner: 2,
+                    flagged: false
+                }]
+            ),
+            _ => assert_eq!(result.unwrap_err(), "E_CHANNEL_SEND_OWNER_MISMATCH"),
+        }
+    }
+}
