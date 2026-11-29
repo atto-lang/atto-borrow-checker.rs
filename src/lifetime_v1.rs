@@ -88,7 +88,8 @@ impl Lifetimes {
         if name.len() > MAX_BINDER_BYTES {
             return Err(Error::ScopeBudget);
         }
-        if name.is_empty()
+        if matches!(name, "lt" | "lifetime")
+            || name.is_empty()
             || !name
                 .bytes()
                 .next()
@@ -413,5 +414,29 @@ impl ReturnContract {
             return Err(ResultOutlivesInput);
         }
         Ok(bound)
+    }
+}
+
+#[cfg(test)]
+mod binder_tests {
+    use super::*;
+
+    #[test]
+    fn reserved_lifetime_binder_words_do_not_enter_the_namespace() {
+        let mut c = Lifetimes::new();
+        c.own(1).unwrap();
+        for name in ["lt", "lifetime"] {
+            assert_eq!(c.bind(name), Err(Error::InvalidName));
+            assert_eq!(
+                c.borrow_named(1, 1, BorrowKind::Shared, name),
+                Err(Error::UnknownBinder)
+            );
+        }
+        for name in ["lt_", "lifetime_2", "_lt"] {
+            c.bind(name).unwrap();
+        }
+        c.borrow_named(1, 1, BorrowKind::Shared, "lt_").unwrap();
+        c.end_borrow(1).unwrap();
+        c.drop_owner(1).unwrap();
     }
 }
