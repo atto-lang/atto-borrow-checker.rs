@@ -24,6 +24,8 @@ const USAGE: &str = "usage:
       UNSUPPORTED cases are tolerated coverage gaps unless --require-full.
   atto-borrow-conform verify-mir <mir.json|->
       Canonically verify one atto-borrow-mir-v1 function.
+  atto-borrow-conform verify-mir-paired-sends-v1 <mir.json|->
+      Strict paired-settlement verification, without hybrid fallback.
   atto-borrow-conform cross-check <report.jsonl|-> [--allow-stricter] [--require-mir] [--engine v0|hybrid]
       L3: re-verify each backend-exported function and classify disagreement.
   atto-borrow-conform registry
@@ -203,6 +205,26 @@ fn cmd_verify_mir(path: &str) -> Result<bool, String> {
     return Ok(verdict.is_accept());
 }
 
+fn cmd_verify_mir_paired_sends_v1(path: &str) -> Result<bool, String> {
+    let doc = parse_doc(path)?;
+    let mir = wire_v1::decode_mir(&doc, "").map_err(|e| format!("{path}: {e}"))?;
+    let verdict = conformance_v1::verdict_for_mir_paired_sends_v1(&mir);
+    let mut json = canonical_json(&verdict, Engine::V0);
+    if let Json::Obj(fields) = &mut json {
+        fields.push(("profile".to_string(), s("paired-sends-v1")));
+        fields.push(("scope".to_string(), s("MODEL_ONLY")));
+        let memory = conformance_v1::memory_plan(&verdict, &conformance_v1::program_of_mir(&mir));
+        fields.push((
+            "memory".to_string(),
+            memory
+                .as_ref()
+                .map_or(Json::Null, conformance_v1::memory_json),
+        ));
+    }
+    println!("{}", write_json(&json));
+    return Ok(verdict.is_accept());
+}
+
 fn canonical_json(verdict: &Verdict, engine: Engine) -> Json {
     let mut json = verdict.to_json();
     if let Json::Obj(fields) = &mut json {
@@ -350,6 +372,7 @@ fn run(args: &[String]) -> Result<bool, String> {
             cmd_graph_results(corpus, results, true)
         }
         ["verify-mir", mir] => cmd_verify_mir(mir),
+        ["verify-mir-paired-sends-v1", mir] => cmd_verify_mir_paired_sends_v1(mir),
         ["cross-check", report, flags @ ..] => {
             let mut policy = CrossPolicy::default();
             let mut mode = EngineMode::Hybrid;

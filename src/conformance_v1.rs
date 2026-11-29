@@ -318,7 +318,17 @@ pub fn verdict_for_graph(graph: &WireGraph) -> Verdict {
 }
 
 pub fn verdict_for_mir(mir: &WireMir) -> Verdict {
-    return match mir_v1::verify_mir(&mir.function) {
+    return mir_verdict(mir, mir_v1::verify_mir(&mir.function));
+}
+
+/// Strict paired settlement has no hybrid fallback. Unsupported wire
+/// effects and incomplete envelopes are rejected exactly as in V0.
+pub fn verdict_for_mir_paired_sends_v1(mir: &WireMir) -> Verdict {
+    return mir_verdict(mir, mir_v1::verify_mir_paired_sends_v1(&mir.function));
+}
+
+fn mir_verdict(mir: &WireMir, result: Result<Proof, MirError>) -> Verdict {
+    return match result {
         Ok(proof) if mir.unsupported.is_empty() => Verdict::Accept(proof),
         Ok(_) => Verdict::Reject {
             code: "E_MIR_EFFECT_MISMATCH".to_string(),
