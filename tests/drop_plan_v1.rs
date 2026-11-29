@@ -211,15 +211,29 @@ fn plan_matches_v0_cleanup_proposal_on_every_v0_accepted_graph() {
             continue;
         };
         let p = plan(&program).unwrap_or_else(|e| panic!("{}: plan failed {e}", case.id));
-        // Copy owners: declared Copy, or a Move/Copy destination of one.
-        let mut copies: Vec<u32> = Vec::new();
-        for op in program.blocks.iter().flat_map(|b| b.operations.iter()) {
-            match op {
-                Op::Init { owner, traits } if traits.is_copy => copies.push(*owner),
-                Op::Move { from, into } | Op::Copy { from, into } if copies.contains(from) => {
-                    copies.push(*into)
+        // Compute the verified trait closure independently of traversal order.
+        let mut copies = std::collections::BTreeSet::new();
+        loop {
+            let before = copies.len();
+            for op in program.blocks.iter().flat_map(|b| b.operations.iter()) {
+                match op {
+                    Op::Init { owner, traits } if traits.is_copy => {
+                        copies.insert(*owner);
+                    }
+                    Op::Move { from, into }
+                    | Op::Copy { from, into }
+                    | Op::DeepCopy { from, into, .. }
+                    | Op::Freeze { from, into, .. }
+                    | Op::CopyThrough {
+                        owner: from, into, ..
+                    } if copies.contains(from) => {
+                        copies.insert(*into);
+                    }
+                    _ => {}
                 }
-                _ => {}
+            }
+            if copies.len() == before {
+                break;
             }
         }
         for (exit, owners) in &proof.cleanup_by_exit {
