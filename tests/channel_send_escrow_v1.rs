@@ -370,3 +370,84 @@ fn checked_settlement_never_uses_an_unregistered_ticket() {
         );
     }
 }
+
+#[test]
+fn strict_profile_rejects_legacy_settlement_and_direct_send() {
+    use atto_borrow_checker::verify_paired_sends_v1;
+    for op in [
+        Op::ActorSendCommit { ticket: 3 },
+        Op::ActorSendAbort { ticket: 3 },
+        Op::ActorSendMove { owner: 2 },
+        Op::ActorSendCopy { owner: 2 },
+    ] {
+        let mut operations = vec![init(true, true)];
+        operations.extend(plan().prepare());
+        operations.extend([op, Op::Return]);
+        let program = Program {
+            entry: 0,
+            blocks: vec![Block {
+                id: 0,
+                operations,
+                successors: vec![],
+            }],
+        };
+        assert_eq!(
+            verify_paired_sends_v1(&program).unwrap_err().code,
+            "E_CHANNEL_SEND_PAIRED_REQUIRED"
+        );
+    }
+}
+
+#[test]
+fn strict_profile_accepts_checked_commit_and_recovery_cfg() {
+    use atto_borrow_checker::verify_paired_sends_v1;
+    let mut entry = vec![init(false, true)];
+    entry.extend(plan().prepare());
+    let mut recovery = plan().recover(4).unwrap().to_vec();
+    recovery.push(Op::Return);
+    let program = Program {
+        entry: 0,
+        blocks: vec![
+            Block {
+                id: 0,
+                operations: entry,
+                successors: vec![1, 2],
+            },
+            Block {
+                id: 1,
+                operations: vec![plan().commit(), Op::Return],
+                successors: vec![],
+            },
+            Block {
+                id: 2,
+                operations: recovery,
+                successors: vec![],
+            },
+        ],
+    };
+    let proof = verify_paired_sends_v1(&program).unwrap();
+    assert!(proof.cleanup_by_exit[&1].is_empty());
+    assert_eq!(proof.cleanup_by_exit[&2], vec![4]);
+    assert_eq!(proof, verify(&program).unwrap());
+}
+
+#[test]
+fn legacy_ticket_only_profile_remains_compatible() {
+    use atto_borrow_checker::verify_paired_sends_v1;
+    let mut operations = vec![init(false, true)];
+    operations.extend(plan().prepare());
+    operations.extend([Op::ActorSendCommit { ticket: 3 }, Op::Return]);
+    let program = Program {
+        entry: 0,
+        blocks: vec![Block {
+            id: 0,
+            operations,
+            successors: vec![],
+        }],
+    };
+    assert!(verify(&program).is_ok());
+    assert_eq!(
+        verify_paired_sends_v1(&program).unwrap_err().code,
+        "E_CHANNEL_SEND_PAIRED_REQUIRED"
+    );
+}
