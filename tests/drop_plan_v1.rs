@@ -211,15 +211,29 @@ fn plan_matches_v0_cleanup_proposal_on_every_v0_accepted_graph() {
             continue;
         };
         let p = plan(&program).unwrap_or_else(|e| panic!("{}: plan failed {e}", case.id));
-        // Copy owners: declared Copy, or a Move/Copy destination of one.
-        let mut copies: Vec<u32> = Vec::new();
-        for op in program.blocks.iter().flat_map(|b| b.operations.iter()) {
-            match op {
-                Op::Init { owner, traits } if traits.is_copy => copies.push(*owner),
-                Op::Move { from, into } | Op::Copy { from, into } if copies.contains(from) => {
-                    copies.push(*into)
+        // Compute the verified trait closure independently of traversal order.
+        let mut copies = std::collections::BTreeSet::new();
+        loop {
+            let before = copies.len();
+            for op in program.blocks.iter().flat_map(|b| b.operations.iter()) {
+                match op {
+                    Op::Init { owner, traits } if traits.is_copy => {
+                        copies.insert(*owner);
+                    }
+                    Op::Move { from, into }
+                    | Op::Copy { from, into }
+                    | Op::DeepCopy { from, into, .. }
+                    | Op::Freeze { from, into, .. }
+                    | Op::CopyThrough {
+                        owner: from, into, ..
+                    } if copies.contains(from) => {
+                        copies.insert(*into);
+                    }
+                    _ => {}
                 }
-                _ => {}
+            }
+            if copies.len() == before {
+                break;
             }
         }
         for (exit, owners) in &proof.cleanup_by_exit {
@@ -263,4 +277,52 @@ fn every_hybrid_accepted_case_has_a_memory_plan() {
             }
         }
     }
+}
+
+#[test]
+fn detached_copy_through_a_loan_inherits_copy_traits() {
+    let program = straight(vec![
+        init(1, true, true),
+        Op::Borrow {
+            owner: 1,
+            loan: 1,
+            kind: atto_borrow_checker::BorrowKind::Shared,
+        },
+        Op::CopyThrough {
+            owner: 1,
+            loan: 1,
+            into: 2,
+            detached_proven: true,
+        },
+        Op::EndBorrow { loan: 1 },
+        Op::Move { from: 2, into: 3 },
+        Op::Return,
+    ]);
+    verify(&program).unwrap();
+    let p = plan(&program).unwrap();
+    assert_eq!(p.strategy, MemoryStrategy::Static);
+    assert!(p.exit_drops[&0].is_empty());
+}
+
+#[test]
+fn deep_copy_retains_source_traits_and_noncopy_cleanup() {
+    let program = straight(vec![
+        init(1, true, true),
+        init(2, false, false),
+        Op::DeepCopy {
+            from: 1,
+            into: 3,
+            graph_proven: true,
+        },
+        Op::DeepCopy {
+            from: 2,
+            into: 4,
+            graph_proven: true,
+        },
+        Op::Move { from: 3, into: 5 },
+        Op::Return,
+    ]);
+    verify(&program).unwrap();
+    let p = plan(&program).unwrap();
+    assert_eq!(p.exit_drops[&0], drops(&[(4, false), (2, false)]));
 }
