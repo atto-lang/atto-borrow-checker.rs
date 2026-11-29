@@ -145,7 +145,10 @@ fn apply(op: &Op, state: &mut State, facts: &mut Facts) {
         // Both detached-copy forms inherit the verified source traits,
         // just like Copy. CopyThrough requires an independently proven Copy
         // source in V0; DeepCopy may also clone a non-Copy owner.
-        Op::DeepCopy { from, into, .. } | Op::CopyThrough { owner: from, into, .. } => {
+        Op::DeepCopy { from, into, .. }
+        | Op::CopyThrough {
+            owner: from, into, ..
+        } => {
             let is_copy = facts.copy.contains(&from);
             introduce(facts, into, is_copy);
             state.own(into);
