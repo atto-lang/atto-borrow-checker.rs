@@ -131,9 +131,7 @@ fn apply(op: &Op, state: &mut State, facts: &mut Facts) -> Result<(), &'static s
     if let Op::ActorSendCommitOwned { owner, ticket } | Op::ActorSendAbortOwned { owner, ticket } =
         *op
     {
-        if state.pending_may.get(&ticket) != Some(&owner)
-            || !state.pending_must.contains(&ticket)
-        {
+        if state.pending_may.get(&ticket) != Some(&owner) || !state.pending_must.contains(&ticket) {
             return Err("E_CHANNEL_SEND_OWNER_MISMATCH");
         }
     }

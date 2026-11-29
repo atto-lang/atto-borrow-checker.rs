@@ -149,7 +149,10 @@ fn paired_settlement_matches_independent_linear_oracle() {
 #[test]
 fn paired_wire_roundtrip_preserves_both_identities() {
     use atto_borrow_checker::wire_v1::{decode_op, encode_op, parse_json, WireOp};
-    for op in [operation(Event::Commit(0, 0)), operation(Event::Abort(1, 1))] {
+    for op in [
+        operation(Event::Commit(0, 0)),
+        operation(Event::Abort(1, 1)),
+    ] {
         match decode_op(&encode_op(&op), "test").unwrap() {
             WireOp::Op(decoded) => assert_eq!(decoded, op),
             WireOp::UnknownEffect { .. } => panic!("paired event lost"),
