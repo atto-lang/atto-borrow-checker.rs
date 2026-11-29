@@ -1,4 +1,4 @@
-use atto_borrow_checker::channel_send_v1::TakeEscrow;
+use atto_borrow_checker::channel_send_v1::{SnapshotEscrow, SnapshotKind, TakeEscrow};
 use atto_borrow_checker::{verify, Block, BorrowKind, Diagnostic, Op, Program, Proof, Traits};
 
 fn init(copy: bool, send: bool) -> Op {
@@ -134,4 +134,106 @@ fn commit_and_recovery_are_distinct_cfg_exits() {
     .unwrap();
     assert!(proof.cleanup_by_exit[&1].is_empty());
     assert_eq!(proof.cleanup_by_exit[&2], vec![4]);
+}
+
+fn snapshot(kind: SnapshotKind) -> SnapshotEscrow {
+    SnapshotEscrow::new(1, 2, 3, kind).unwrap()
+}
+
+#[test]
+fn default_copy_send_keeps_source_live_during_and_after_admission() {
+    let plan = snapshot(SnapshotKind::ValueCopy);
+    let mut ops = vec![init(true, true)];
+    ops.extend(plan.prepare());
+    ops.extend([
+        Op::Read { owner: 1 },
+        Op::Suspend,
+        plan.commit(),
+        Op::Read { owner: 1 },
+        Op::Return,
+    ]);
+    assert_eq!(check(ops).unwrap().cleanup_by_exit[&0], vec![1]);
+}
+
+#[test]
+fn default_copy_requires_copy_and_send_witnesses() {
+    for (copy, send, expected) in [
+        (false, true, "E_COPY_PROOF_REQUIRED"),
+        (true, false, "E_ACTOR_SEND_PROOF_REQUIRED"),
+    ] {
+        let mut ops = vec![init(copy, send)];
+        ops.extend(snapshot(SnapshotKind::ValueCopy).prepare());
+        ops.push(Op::Return);
+        assert_eq!(check(ops).unwrap_err().code, expected);
+    }
+}
+
+#[test]
+fn snapshot_recovery_preserves_both_source_and_returned_copy() {
+    let plan = snapshot(SnapshotKind::ValueCopy);
+    let mut ops = vec![init(true, true)];
+    ops.extend(plan.prepare());
+    ops.extend(plan.recover(4).unwrap());
+    ops.extend([
+        Op::Read { owner: 1 },
+        Op::Read { owner: 4 },
+        Op::Return,
+    ]);
+    assert_eq!(check(ops).unwrap().cleanup_by_exit[&0], vec![4, 1]);
+}
+
+#[test]
+fn failed_snapshot_discard_does_not_drop_source() {
+    let plan = snapshot(SnapshotKind::ValueCopy);
+    let mut ops = vec![init(true, true)];
+    ops.extend(plan.prepare());
+    ops.extend(plan.discard());
+    ops.extend([Op::Read { owner: 1 }, Op::Return]);
+    assert_eq!(check(ops).unwrap().cleanup_by_exit[&0], vec![1]);
+}
+
+#[test]
+fn deep_copy_requires_proof_and_retains_noncopy_source() {
+    assert_eq!(
+        SnapshotEscrow::new(1, 2, 3, SnapshotKind::DeepCopy { graph_proven: false }),
+        Err("E_DEEP_COPY_PROOF_REQUIRED")
+    );
+    let plan = snapshot(SnapshotKind::DeepCopy { graph_proven: true });
+    let mut ops = vec![init(false, true)];
+    ops.extend(plan.prepare());
+    ops.extend([plan.commit(), Op::Read { owner: 1 }, Op::Return]);
+    assert_eq!(check(ops).unwrap().cleanup_by_exit[&0], vec![1]);
+}
+
+#[test]
+fn snapshot_does_not_bypass_exclusive_loan() {
+    for kind in [
+        SnapshotKind::ValueCopy,
+        SnapshotKind::DeepCopy { graph_proven: true },
+    ] {
+        let mut ops = vec![
+            init(true, true),
+            Op::Borrow {
+                owner: 1,
+                loan: 9,
+                kind: BorrowKind::Mutable,
+            },
+        ];
+        ops.extend(snapshot(kind).prepare());
+        ops.push(Op::Return);
+        assert_eq!(check(ops).unwrap_err().code, "E_BORROW_CONFLICT");
+    }
+}
+
+#[test]
+fn snapshot_cannot_be_released_after_commit_or_twice() {
+    let plan = snapshot(SnapshotKind::ValueCopy);
+    for first in [vec![plan.commit()], plan.discard().to_vec()] {
+        let mut ops = vec![init(true, true)];
+        ops.extend(plan.prepare());
+        ops.extend(first);
+        ops.extend(plan.discard());
+        ops.push(Op::Return);
+        assert_eq!(check(ops).unwrap_err().code, "E_UNKNOWN_ACTOR_SEND_TICKET");
+    }
 }
