@@ -1,7 +1,5 @@
 //! Bounded differential test of the actual canonical verifier, not a runtime proof.
-use atto_borrow_checker::{
-    verify_paired_sends_v1, Block, Op, OwnerId, Program, Traits,
-};
+use atto_borrow_checker::{verify_paired_sends_v1, Block, Op, OwnerId, Program, SendTicketId, Traits};
 
 #[derive(Clone, Copy, Debug)]
 enum Event {
@@ -20,7 +18,7 @@ enum Phase {
 }
 
 const OWNERS: [OwnerId; 2] = [2, 5];
-const TICKETS: [u32; 2] = [3, 6];
+const TICKETS: [SendTicketId; 2] = [3, 6];
 
 fn operation(event: Event) -> Op {
     match event {
@@ -82,8 +80,8 @@ fn expected(events: &[Event]) -> Option<Vec<OwnerId>> {
 
 fn actual(events: &[Event]) -> Option<Vec<OwnerId>> {
     let mut operations = Vec::new();
-    for i in 0..2 {
-        let source = OWNERS[i] - 1;
+    for (&owner, &ticket) in OWNERS.iter().zip(&TICKETS) {
+        let source = owner - 1;
         operations.extend([
             Op::Init {
                 owner: source,
@@ -94,12 +92,9 @@ fn actual(events: &[Event]) -> Option<Vec<OwnerId>> {
             },
             Op::Move {
                 from: source,
-                into: OWNERS[i],
+                into: owner,
             },
-            Op::ActorSendPrepare {
-                owner: OWNERS[i],
-                ticket: TICKETS[i],
-            },
+            Op::ActorSendPrepare { owner, ticket },
         ]);
     }
     operations.extend(events.iter().copied().map(operation));
@@ -116,12 +111,7 @@ fn actual(events: &[Event]) -> Option<Vec<OwnerId>> {
     .map(|proof| proof.cleanup_by_exit[&0].clone())
 }
 
-fn walk(
-    alphabet: &[Event],
-    trace: &mut Vec<Event>,
-    depth: usize,
-    counts: &mut [usize; 2],
-) {
+fn walk(alphabet: &[Event], trace: &mut Vec<Event>, depth: usize, counts: &mut [usize; 2]) {
     let oracle = expected(trace);
     assert_eq!(actual(trace), oracle, "trace={trace:?}");
     counts[usize::from(oracle.is_some())] += 1;
@@ -148,5 +138,8 @@ fn paired_settlement_matches_independent_linear_oracle() {
     walk(&alphabet, &mut Vec::new(), 4, &mut counts);
     assert_eq!(counts.iter().sum::<usize>(), 30_941);
     assert!(counts[0] > 0 && counts[1] > 0);
-    eprintln!("PAIRED_SETTLEMENT_LINEAR: rejected={} accepted={}", counts[0], counts[1]);
+    eprintln!(
+        "PAIRED_SETTLEMENT_LINEAR: rejected={} accepted={}",
+        counts[0], counts[1]
+    );
 }
