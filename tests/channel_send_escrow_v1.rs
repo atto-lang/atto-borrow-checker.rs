@@ -305,3 +305,65 @@ fn split_snapshot_preparation_and_registration_preserve_source() {
     ];
     assert_eq!(check(ops).unwrap().cleanup_by_exit[&0], vec![1]);
 }
+
+#[test]
+fn take_discard_settles_without_resurrecting_source() {
+    let plan = plan();
+    let mut ops = vec![init(false, true)];
+    ops.extend(plan.prepare());
+    ops.extend(plan.discard());
+    let mut valid = ops.clone();
+    valid.push(Op::Return);
+    assert!(check(valid).unwrap().cleanup_by_exit[&0].is_empty());
+    ops.extend([Op::Read { owner: 1 }, Op::Return]);
+    assert_eq!(check(ops).unwrap_err().code, "E_USE_AFTER_MOVE_OR_DROP");
+}
+
+#[test]
+fn checked_settlement_rejects_swapped_pending_owner_and_ticket() {
+    let first = plan();
+    let second = TakeEscrow::new(4, 5, 6).unwrap();
+    let mut entry = vec![
+        init(false, true),
+        Op::Init {
+            owner: 4,
+            traits: Traits {
+                is_copy: false,
+                is_send: true,
+            },
+        },
+    ];
+    entry.extend(first.prepare());
+    entry.extend(second.prepare());
+    for operation in [
+        Op::ActorSendCommitOwned { owner: 2, ticket: 6 },
+        Op::ActorSendAbortOwned { owner: 5, ticket: 3 },
+        Op::ActorSendCommitOwned { owner: 1, ticket: 3 },
+        Op::ActorSendAbortOwned { owner: 0, ticket: 6 },
+    ] {
+        let mut ops = entry.clone();
+        ops.extend([operation, Op::Return]);
+        assert_eq!(check(ops).unwrap_err().code, "E_CHANNEL_SEND_OWNER_MISMATCH");
+    }
+    entry.push(first.commit());
+    entry.extend(second.recover(7).unwrap());
+    entry.extend([Op::Read { owner: 7 }, Op::Return]);
+    assert_eq!(check(entry).unwrap().cleanup_by_exit[&0], vec![7]);
+}
+
+#[test]
+fn checked_settlement_never_uses_an_unregistered_ticket() {
+    let plan = plan();
+    for operation in [plan.commit(), plan.discard()[0].clone()] {
+        let ops = vec![
+            init(false, true),
+            plan.prepare_payload(),
+            operation,
+            Op::Return,
+        ];
+        assert_eq!(
+            check(ops).unwrap_err().code,
+            "E_UNKNOWN_ACTOR_SEND_TICKET"
+        );
+    }
+}
