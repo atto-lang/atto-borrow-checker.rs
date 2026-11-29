@@ -249,3 +249,45 @@ fn census_row_order_cannot_change_borrowed_return_verdict() {
     let second = project(&mir, &evidence).unwrap();
     assert_eq!(first, second);
 }
+
+#[test]
+fn oversized_row_inventory_precedes_nested_fact_scan() {
+    let (mir, mut evidence) = source();
+    evidence.instruction_facts.resize(4097, row(9, &[], &[], None));
+    evidence.instruction_facts[0].use_origins = vec![10; 100_001];
+    assert_eq!(
+        project(&mir, &evidence),
+        Err(BridgeError::Invalid("E_DIAGNOSTIC_BUDGET_OR_INVENTORY"))
+    );
+}
+
+#[test]
+fn oversized_mir_is_rejected_before_canonical_inventory_validation() {
+    let (mut mir, evidence) = source();
+    mir.blocks[0].instructions.resize(
+        4097,
+        ins(9, Effect::Ownership, Op::Read { owner: 1 }),
+    );
+    assert_eq!(
+        project(&mir, &evidence),
+        Err(BridgeError::Invalid("E_DIAGNOSTIC_BUDGET_OR_INVENTORY"))
+    );
+}
+
+#[test]
+fn same_length_but_substituted_instruction_fact_is_not_complete() {
+    let (mir, mut evidence) = source();
+    evidence.instruction_facts[7].instruction_id = 999;
+    assert_eq!(
+        project(&mir, &evidence),
+        Err(BridgeError::Invalid("E_DIAGNOSTIC_INCOMPLETE_CENSUS"))
+    );
+}
+
+#[test]
+fn omitted_mir_instruction_and_unchanged_census_are_rejected() {
+    let (mut mir, mut evidence) = source();
+    mir.blocks[2].instructions.remove(1);
+    evidence.instruction_facts.retain(|r| r.instruction_id != 5);
+    assert!(matches!(project(&mir, &evidence), Err(BridgeError::Mir(_))));
+}
