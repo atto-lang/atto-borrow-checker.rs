@@ -179,6 +179,16 @@ pub enum Op {
     ActorSendAbort {
         ticket: SendTicketId,
     },
+    /// Checked compiler adapter settlement. Both identities must match the
+    /// pending association; neither field is a runtime capability.
+    ActorSendCommitOwned {
+        owner: OwnerId,
+        ticket: SendTicketId,
+    },
+    ActorSendAbortOwned {
+        owner: OwnerId,
+        ticket: SendTicketId,
+    },
     /// Successful mailbox admission transfers this owned Send value.
     /// The runtime must commit or atomically roll back a failed send.
     ActorSendMove {
@@ -280,6 +290,8 @@ fn shadow_kind(op: &Op) -> (&'static str, Option<OwnerId>) {
         Op::ActorSendPrepare { owner, .. } => ("ACTOR_SEND_PREPARE", Some(owner)),
         Op::ActorSendCommit { .. } => ("ACTOR_SEND_COMMIT", None),
         Op::ActorSendAbort { .. } => ("ACTOR_SEND_ABORT", None),
+        Op::ActorSendCommitOwned { owner, .. } => ("ACTOR_SEND_COMMIT_OWNED", Some(owner)),
+        Op::ActorSendAbortOwned { owner, .. } => ("ACTOR_SEND_ABORT_OWNED", Some(owner)),
         Op::ActorSendMove { owner } => ("ACTOR_SEND_MOVE", Some(owner)),
         Op::ActorSendCopy { owner } => ("ACTOR_SEND_COPY", Some(owner)),
         Op::PublishFrozen { owner, .. } => ("PUBLISH_FROZEN", Some(owner)),
@@ -753,6 +765,26 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
                 .remove(&ticket)
                 .ok_or_else(|| bad("E_UNKNOWN_ACTOR_SEND_TICKET"))?;
             // The untouched sender owner is usable again only on this path.
+        }
+        Op::ActorSendCommitOwned { owner, ticket }
+        | Op::ActorSendAbortOwned { owner, ticket } => {
+            // Check the association before mutating either owner or ticket.
+            // Settlement deliberately bypasses the normal pending-owner
+            // access prohibition, but may not address a different owner.
+            let held = state
+                .pending_sends
+                .get(&ticket)
+                .ok_or_else(|| bad("E_UNKNOWN_ACTOR_SEND_TICKET"))?;
+            if *held != owner {
+                return Err(bad("E_CHANNEL_SEND_OWNER_MISMATCH"));
+            }
+            if !state.live.contains_key(&owner) {
+                return Err(bad("E_USE_AFTER_MOVE_OR_DROP"));
+            }
+            state.pending_sends.remove(&ticket);
+            if matches!(op, Op::ActorSendCommitOwned { .. }) {
+                state.live.remove(&owner);
+            }
         }
         Op::ActorSendMove { owner } | Op::PromoteGuarded { owner, .. } => {
             let source = state
