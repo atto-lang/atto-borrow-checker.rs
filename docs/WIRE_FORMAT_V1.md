@@ -109,7 +109,7 @@ Check one function with `atto-borrow-conform verify-mir fn.json`.
   the claimed commit to the compiler that produced the report.
 - Optional key: `note`.
 
-Run `atto-borrow-conform cross-check report.jsonl [--allow-stricter] [--require-mir] [--engine v0|hybrid]`.
+Run `atto-borrow-conform cross-check report.jsonl [--allow-stricter|--require-agreement] [--require-mir] [--engine v0|hybrid]`.
 The default engine is `hybrid`: V0, then `cyclic_v1` for graphs V0 rejects only at its
 join/cycle model limits (see the conformance plan). Each `canonical` verdict carries
 `engine` (`v0` or `cyclic_v1`), and the summary counts `decidedByCyclicV1`. A corpus
@@ -118,6 +118,13 @@ The output is JSON Lines, one classified line per record, ending with a
 `summary` line. Exit status is 0 when conformant, 1 when not, and 2 on an
 input error. Empty reports are input errors. An unsupported MIR effect
 still requires a valid instruction inventory.
+
+Use `--require-agreement` for a release check over a declared ownership
+profile. Every submitted record must classify as `AGREE`, including records
+for expected ownership rejections. An unavailable export, an out-of-scope
+graph, or a syntax/type rejection fails this check. The summary records
+`requireAgreement`. Release CI must independently verify which functions
+belong in the report and authenticate the compiler, source, and MIR evidence.
 
 ## Memory plan (zero-GC)
 

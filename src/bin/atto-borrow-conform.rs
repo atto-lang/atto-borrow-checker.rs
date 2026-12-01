@@ -24,8 +24,9 @@ const USAGE: &str = "usage:
       UNSUPPORTED cases are tolerated coverage gaps unless --require-full.
   atto-borrow-conform verify-mir <mir.json|->
       Canonically verify one atto-borrow-mir-v1 function.
-  atto-borrow-conform cross-check <report.jsonl|-> [--allow-stricter] [--require-mir] [--engine v0|hybrid]
+  atto-borrow-conform cross-check <report.jsonl|-> [--allow-stricter|--require-agreement] [--require-mir] [--engine v0|hybrid]
       L3: re-verify each backend-exported function and classify disagreement.
+      --require-agreement fails any record without a matching canonical verdict.
   atto-borrow-conform registry
       Print the canonical code registry as TSV (code, class, families).";
 
@@ -211,7 +212,12 @@ fn canonical_json(verdict: &Verdict, engine: Engine) -> Json {
     return json;
 }
 
-fn cmd_cross_check(path: &str, policy: CrossPolicy, mode: EngineMode) -> Result<bool, String> {
+fn cmd_cross_check(
+    path: &str,
+    policy: CrossPolicy,
+    mode: EngineMode,
+    require_agreement: bool,
+) -> Result<bool, String> {
     let mut cyclic_decided = 0u64;
     let mut strategies: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
@@ -235,7 +241,11 @@ fn cmd_cross_check(path: &str, policy: CrossPolicy, mode: EngineMode) -> Result<
         if matches!(canonical, Some((_, Engine::CyclicV1))) {
             cyclic_decided += 1;
         }
-        let fails = class.fails(policy);
+        let fails = if require_agreement {
+            class != conformance_v1::CrossClass::Agree
+        } else {
+            class.fails(policy)
+        };
         if fails {
             failures += 1;
         }
@@ -302,6 +312,7 @@ fn cmd_cross_check(path: &str, policy: CrossPolicy, mode: EngineMode) -> Result<
                 ("failures", Json::Int(failures)),
                 ("allowStricter", Json::Bool(policy.allow_stricter)),
                 ("requireMir", Json::Bool(policy.require_mir)),
+                ("requireAgreement", Json::Bool(require_agreement)),
                 (
                     "engine",
                     s(if mode == EngineMode::Hybrid {
@@ -353,11 +364,13 @@ fn run(args: &[String]) -> Result<bool, String> {
         ["cross-check", report, flags @ ..] => {
             let mut policy = CrossPolicy::default();
             let mut mode = EngineMode::Hybrid;
+            let mut require_agreement = false;
             let mut flags = flags.iter();
             while let Some(flag) = flags.next() {
                 match *flag {
                     "--allow-stricter" => policy.allow_stricter = true,
                     "--require-mir" => policy.require_mir = true,
+                    "--require-agreement" => require_agreement = true,
                     "--engine" => {
                         mode = flags
                             .next()
@@ -367,7 +380,10 @@ fn run(args: &[String]) -> Result<bool, String> {
                     other => return Err(format!("unknown flag {other}\n{USAGE}")),
                 }
             }
-            cmd_cross_check(report, policy, mode)
+            if require_agreement && policy.allow_stricter {
+                return Err("--require-agreement conflicts with --allow-stricter".to_string());
+            }
+            cmd_cross_check(report, policy, mode, require_agreement)
         }
         ["registry"] => cmd_registry(),
         _ => Err(USAGE.to_string()),

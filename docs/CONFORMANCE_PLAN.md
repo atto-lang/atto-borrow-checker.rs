@@ -96,8 +96,10 @@ atto-borrow-conform cross-check java-report.jsonl
 | `NON_OWNERSHIP_REJECT` | backend rejected for syntax/type reasons | no; not evidence |
 | `NOT_EXPORTED` | no MIR exported | no, unless `--require-mir` |
 
-When the local and canonical results disagree, **fail closed** (hybrid design
-safety rule). A strict compiler build blocks codegen on any failing class.
+The table describes the default diagnostic comparison. A release check over a
+declared ownership profile uses `cross-check --require-agreement` to fail every
+classification except `AGREE`. Release CI also checks the report against an
+independent function inventory and verifies its provenance.
 
 ## Diagnostic registry
 
