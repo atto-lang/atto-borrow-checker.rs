@@ -97,9 +97,12 @@ atto-borrow-conform cross-check java-report.jsonl
 | `NOT_EXPORTED` | no MIR exported | no, unless `--require-mir` |
 
 The table describes the default diagnostic comparison. A release check over a
-declared ownership profile uses `cross-check --require-agreement` to fail every
-classification except `AGREE`. Release CI also checks the report against an
-independent function inventory and verifies its provenance.
+declared ownership profile uses `cross-check --source-inventory inventory.json`
+to require `AGREE` for every function and bind the report to an independently
+defined set of source and function identities. This detects missing reports and
+stale linked source digests even when the entry file stays unchanged. Release CI
+also authenticates the compiler build, the complete build inputs, and the MIR
+lowering. See the [L3 wire format](WIRE_FORMAT_V1.md#source-and-function-inventory).
 
 ## Diagnostic registry
 

@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use atto_borrow_checker::conformance_v1::{
     self, compare_graph_results, cross_check_with, decode_backend_record, decode_graph_corpus,
-    decode_graph_result, run_graph_corpus, CrossPolicy, GraphCorpus, REGISTRY,
+    decode_graph_result, run_graph_corpus, CrossPolicy, GraphCorpus, ReportInventory, REGISTRY,
 };
 use atto_borrow_checker::conformance_v1::{EngineMode, Verdict};
 use atto_borrow_checker::hybrid_v1::Engine;
@@ -24,9 +24,10 @@ const USAGE: &str = "usage:
       UNSUPPORTED cases are tolerated coverage gaps unless --require-full.
   atto-borrow-conform verify-mir <mir.json|->
       Canonically verify one atto-borrow-mir-v1 function.
-  atto-borrow-conform cross-check <report.jsonl|-> [--allow-stricter|--require-agreement] [--require-mir] [--engine v0|hybrid]
+  atto-borrow-conform cross-check <report.jsonl|-> [--allow-stricter|--require-agreement] [--source-inventory <inventory.json>] [--require-mir] [--engine v0|hybrid]
       L3: re-verify each backend-exported function and classify disagreement.
       --require-agreement fails any record without a matching canonical verdict.
+      --source-inventory binds the report to independent source and function identities and requires agreement.
   atto-borrow-conform registry
       Print the canonical code registry as TSV (code, class, families).";
 
@@ -217,7 +218,15 @@ fn cmd_cross_check(
     policy: CrossPolicy,
     mode: EngineMode,
     require_agreement: bool,
+    source_inventory_path: Option<&str>,
 ) -> Result<bool, String> {
+    let inventory_doc = source_inventory_path
+        .map(|path| parse_doc(path).map(|doc| (path, doc)))
+        .transpose()?;
+    let mut inventory = inventory_doc
+        .as_ref()
+        .map(|(path, doc)| ReportInventory::decode(doc).map_err(|e| format!("{path}: {e}")))
+        .transpose()?;
     let mut cyclic_decided = 0u64;
     let mut strategies: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
@@ -226,6 +235,11 @@ fn cmd_cross_check(
     let mut records = 0u64;
     for (line, value) in parse_lines(path)? {
         let record = decode_backend_record(&value).map_err(|e| format!("{path}:{line}: {e}"))?;
+        if let Some(inventory) = &mut inventory {
+            inventory
+                .observe(&record)
+                .map_err(|e| format!("{path}:{line}: {e}"))?;
+        }
         records += 1;
         let (canonical, class) = cross_check_with(&record, mode);
         // Zero-GC plan for every canonically accepted exported function.
@@ -299,43 +313,43 @@ fn cmd_cross_check(
             ]))
         );
     }
-    if records == 0 {
+    if let Some(inventory) = inventory {
+        inventory.finish().map_err(|e| format!("{path}: {e}"))?;
+    } else if records == 0 {
         return Err(format!("{path}: report contains no function records"));
     }
-    println!(
-        "{}",
-        write_json(&obj(vec![(
-            "summary",
-            obj(vec![
-                ("level", s("L3-cross-check")),
-                ("records", Json::Int(records)),
-                ("failures", Json::Int(failures)),
-                ("allowStricter", Json::Bool(policy.allow_stricter)),
-                ("requireMir", Json::Bool(policy.require_mir)),
-                ("requireAgreement", Json::Bool(require_agreement)),
-                (
-                    "engine",
-                    s(if mode == EngineMode::Hybrid {
-                        "hybrid"
-                    } else {
-                        "v0"
-                    }),
-                ),
-                ("decidedByCyclicV1", Json::Int(cyclic_decided)),
-                ("memoryStrategies", counts_json(&strategies)),
-                ("counts", counts_json(&counts)),
-                (
-                    "byBackend",
-                    Json::Obj(
-                        per_backend
-                            .iter()
-                            .map(|(b, c)| (b.clone(), counts_json(c)))
-                            .collect(),
-                    ),
-                ),
-            ]),
-        )]))
-    );
+    let mut summary = vec![
+        ("level", s("L3-cross-check")),
+        ("records", Json::Int(records)),
+        ("failures", Json::Int(failures)),
+        ("allowStricter", Json::Bool(policy.allow_stricter)),
+        ("requireMir", Json::Bool(policy.require_mir)),
+        ("requireAgreement", Json::Bool(require_agreement)),
+        (
+            "engine",
+            s(if mode == EngineMode::Hybrid {
+                "hybrid"
+            } else {
+                "v0"
+            }),
+        ),
+        ("decidedByCyclicV1", Json::Int(cyclic_decided)),
+        ("memoryStrategies", counts_json(&strategies)),
+        ("counts", counts_json(&counts)),
+        (
+            "byBackend",
+            Json::Obj(
+                per_backend
+                    .iter()
+                    .map(|(b, c)| (b.clone(), counts_json(c)))
+                    .collect(),
+            ),
+        ),
+    ];
+    if source_inventory_path.is_some() {
+        summary.push(("sourceInventoryChecked", Json::Bool(true)));
+    }
+    println!("{}", write_json(&obj(vec![("summary", obj(summary))])));
     return Ok(failures == 0);
 }
 
@@ -365,12 +379,26 @@ fn run(args: &[String]) -> Result<bool, String> {
             let mut policy = CrossPolicy::default();
             let mut mode = EngineMode::Hybrid;
             let mut require_agreement = false;
+            let mut source_inventory_path = None;
             let mut flags = flags.iter();
             while let Some(flag) = flags.next() {
                 match *flag {
                     "--allow-stricter" => policy.allow_stricter = true,
                     "--require-mir" => policy.require_mir = true,
                     "--require-agreement" => require_agreement = true,
+                    "--source-inventory" => {
+                        if source_inventory_path.is_some() {
+                            return Err("--source-inventory can only be used once".into());
+                        }
+                        source_inventory_path = Some(
+                            flags
+                                .next()
+                                .copied()
+                                .filter(|path| *path == "-" || !path.starts_with('-'))
+                                .ok_or("--source-inventory needs a path")?,
+                        );
+                        require_agreement = true;
+                    }
                     "--engine" => {
                         mode = flags
                             .next()
@@ -381,9 +409,23 @@ fn run(args: &[String]) -> Result<bool, String> {
                 }
             }
             if require_agreement && policy.allow_stricter {
-                return Err("--require-agreement conflicts with --allow-stricter".to_string());
+                let flag = if source_inventory_path.is_some() {
+                    "--source-inventory"
+                } else {
+                    "--require-agreement"
+                };
+                return Err(format!("{flag} conflicts with --allow-stricter"));
             }
-            cmd_cross_check(report, policy, mode, require_agreement)
+            if *report == "-" && source_inventory_path == Some("-") {
+                return Err("report and source inventory cannot both use stdin".into());
+            }
+            cmd_cross_check(
+                report,
+                policy,
+                mode,
+                require_agreement,
+                source_inventory_path,
+            )
         }
         ["registry"] => cmd_registry(),
         _ => Err(USAGE.to_string()),
