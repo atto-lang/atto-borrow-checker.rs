@@ -50,7 +50,8 @@ struct Loan {
     mutable: bool,
     depth: usize,
     parent: Option<LoanId>,
-    child: Option<LoanId>,
+    children: usize,
+    exclusive_child: bool,
 }
 
 /// All identities are trusted compiler-generated owner/loan IDs. The model
@@ -219,15 +220,17 @@ impl Lifetimes {
                 mutable,
                 depth,
                 parent: None,
-                child: None,
+                children: 0,
+                exclusive_child: false,
             },
         );
         Ok(())
     }
 
-    /// Conservative whole-owner reborrow: one active child per parent, with
-    /// the parent inaccessible until that child ends. Even shared parents
-    /// are suspended in this profile. No owner count or authority is minted.
+    /// Whole-owner reborrow: permit multiple shared children or one exclusive
+    /// child. The parent remains inaccessible until every direct child ends.
+    /// A shared child cannot acquire exclusive authority. No owner count or
+    /// authority is minted, and no field-disjointness is inferred.
     pub fn reborrow(
         &mut self,
         parent: LoanId,
@@ -242,12 +245,14 @@ impl Lifetimes {
             return Err(Error::ScopeBudget);
         }
         let mutable = kind == BorrowKind::Mutable;
-        if source.child.is_some() || (mutable && !source.mutable) {
+        if source.exclusive_child || (mutable && (!source.mutable || source.children != 0)) {
             return Err(Error::Conflict);
         }
         let owner = source.owner;
         let depth = self.depth();
-        self.loans.get_mut(&parent).expect("live parent").child = Some(child);
+        let source = self.loans.get_mut(&parent).expect("live parent");
+        source.children += 1;
+        source.exclusive_child = mutable;
         self.seen_loans.insert(child);
         self.scopes[depth].live_loans += 1;
         self.loans.insert(
@@ -257,7 +262,8 @@ impl Lifetimes {
                 mutable,
                 depth,
                 parent: Some(parent),
-                child: None,
+                children: 0,
+                exclusive_child: false,
             },
         );
         Ok(())
@@ -275,7 +281,7 @@ impl Lifetimes {
         if loan.owner != owner {
             return Err(Error::UnknownLoan);
         }
-        if loan.child.is_some() || (kind == BorrowKind::Mutable && !loan.mutable) {
+        if loan.children != 0 || (kind == BorrowKind::Mutable && !loan.mutable) {
             return Err(Error::Conflict);
         }
         Ok(())
@@ -283,12 +289,16 @@ impl Lifetimes {
 
     pub fn end_borrow(&mut self, id: LoanId) -> Result<(), Error> {
         let live = self.loans.get(&id).ok_or(Error::UnknownLoan)?;
-        if live.child.is_some() {
+        if live.children != 0 {
             return Err(Error::Conflict);
         }
         let loan = self.loans.remove(&id).expect("checked live loan");
         if let Some(parent) = loan.parent {
-            self.loans.get_mut(&parent).expect("live parent").child = None;
+            let source = self.loans.get_mut(&parent).expect("live parent");
+            source.children -= 1;
+            if loan.mutable {
+                source.exclusive_child = false;
+            }
         } else {
             let owner = self.owners.get_mut(&loan.owner).expect("live loan owner");
             if loan.mutable {
