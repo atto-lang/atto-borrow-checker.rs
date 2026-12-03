@@ -1091,6 +1091,29 @@ mod certified_range_tests {
         assert_eq!(check_certified_index_ranges(&ir,&[proof(),proof()]).unwrap_err().code,Code::InvalidIr);
     }
     #[test]
+    fn cfg_join_and_backedge_keep_range_conflicts() {
+        use LoanKind::*;
+        let p=proof();
+        let mut ir=program(vec![]);
+        ir.blocks=vec![
+            Block{id:0,ops:vec![loan(10,1,Exclusive)],successors:vec![1,2]},
+            Block{id:1,ops:vec![Op::Write(slot(2))],successors:vec![3]},
+            Block{id:2,ops:vec![Op::ReadThrough(10)],successors:vec![3]},
+            Block{id:3,ops:vec![Op::EndLoan(10)],successors:vec![]},
+        ];
+        check_certified_index_ranges(&ir,&[p.clone()]).unwrap();
+        ir.blocks[1].ops=vec![Op::Write(slot(3))];
+        assert_eq!(check_certified_index_ranges(&ir,&[p.clone()]).unwrap_err().code,Code::LoanConflict);
+        ir.blocks=vec![
+            Block{id:0,ops:vec![],successors:vec![1]},
+            Block{id:1,ops:vec![loan(10,1,Exclusive),Op::Write(slot(2)),Op::EndLoan(10)],successors:vec![1,2]},
+            Block{id:2,ops:vec![Op::Read(slot(3))],successors:vec![]},
+        ];
+        check_certified_index_ranges(&ir,&[p.clone()]).unwrap();
+        ir.blocks[1].ops.remove(2);
+        assert!(check_certified_index_ranges(&ir,&[p]).is_err());
+    }
+    #[test]
     fn exhaustive_range_pair_admission() {
         use LoanKind::*;
         let mut cases=0;let mut admitted=0;
