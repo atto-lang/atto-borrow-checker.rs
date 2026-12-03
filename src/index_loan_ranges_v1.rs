@@ -39,6 +39,12 @@ impl ArrayLayout {
         Ok(Self { base, count, stride, field_offset, field_width })
     }
 
+    /// Full validated allocation span in the caller's single arena.
+    /// This is geometry only, not evidence of liveness or allocation identity.
+    pub fn allocation_span(&self) -> (u64, u64) {
+        (self.base, self.base + self.count * self.stride)
+    }
+
     fn validate(&self, range: IndexRange) -> Result<(), RangeError> {
         if range.lo >= range.hi || range.hi > self.count {
             return Err(RangeError::InvalidIndexRange);

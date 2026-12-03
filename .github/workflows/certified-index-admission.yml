@@ -1,0 +1,36 @@
+name: Certified index loan admission
+on:
+  pull_request:
+    paths:
+      - 'src/cyclic_v1.rs'
+      - 'src/index_loan_ranges_v1.rs'
+      - 'src/lib.rs'
+      - 'verification/formal/certified-index-admission.smt2'
+      - '.github/workflows/certified-index-admission.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - run: |
+          set -euo pipefail
+          cargo test --locked --lib certified_range_tests -- --nocapture | tee "$RUNNER_TEMP/certified.log"
+          grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/certified.log"
+          grep -F 'CERTIFIED_RANGE_ADMISSION cases=5184 admitted=2556' "$RUNNER_TEMP/certified.log"
+          cargo test --locked --lib
+      - run: |
+          if ! command -v z3; then sudo apt-get update -qq && sudo apt-get install -y z3; fi
+          z3 --version
+          actual="$(z3 -T:30 verification/formal/certified-index-admission.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat\nunsat\nsat\nsat')"
