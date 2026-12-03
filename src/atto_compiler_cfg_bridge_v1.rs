@@ -204,9 +204,9 @@ fn one_function(name: String, entry: u32, rows: Vec<Row>) -> Result<FunctionRepo
         adjacency[r.id as usize] = r.succ.clone();
     }
     let mut ready = std::collections::VecDeque::from([entry]);
-    let mut visited = 0usize;
+    let mut order = Vec::with_capacity(count);
     while let Some(id) = ready.pop_front() {
-        visited += 1;
+        order.push(id);
         for &next in &adjacency[id as usize] {
             incoming[next as usize] -= 1;
             if incoming[next as usize] == 0 {
@@ -214,7 +214,7 @@ fn one_function(name: String, entry: u32, rows: Vec<Row>) -> Result<FunctionRepo
             }
         }
     }
-    if visited != count {
+    if order.len() != count {
         return Err(invalid("E_WIRE_CFG_NOT_CLOSED_DAG"));
     }
     let mut owners = BTreeMap::<u32, (u32, bool)>::new();
@@ -225,6 +225,43 @@ fn one_function(name: String, entry: u32, rows: Vec<Row>) -> Result<FunctionRepo
     }
     if owners.len() > MAX_LOANS {
         return Err(invalid("E_WIRE_LOAN_BUDGET"));
+    }
+    // The independent SSA report is a MAY analysis. A use after a kill on
+    // just one predecessor may still appear live in that union. This closed
+    // DAG admits an additional MUST-active check in topological order.
+    // Each incoming set is intersected before the point's transfer. No
+    // external facts can choose one predecessor as the only possible path.
+    let mut by_id = vec![None; count + 1];
+    for r in &rows {
+        by_id[r.id as usize] = Some(r);
+    }
+    let mut must: Vec<Option<BTreeSet<u32>>> = vec![None; count + 1];
+    must[entry as usize] = Some(BTreeSet::new());
+    for id in order {
+        let r = by_id[id as usize].ok_or_else(|| invalid("E_WIRE_POINT_INVENTORY"))?;
+        let mut active = must[id as usize]
+            .take()
+            .ok_or_else(|| invalid("E_WIRE_CFG_NOT_CLOSED_DAG"))?;
+        // Only actual typed loads and writes through a loan require an
+        // active loan. Marker rows alone never grant authority.
+        if r.reads.iter().any(|(loan, _)| !active.contains(loan))
+            || (r.kind == Kind::Set && r.via != 0 && !active.contains(&r.via))
+        {
+            return Err(invalid("E_WIRE_BORROWED_LOAD_HAS_NO_LIVE_LOAN"));
+        }
+        match r.kind {
+            Kind::Issue => { active.insert(r.loan); }
+            Kind::End => { active.remove(&r.loan); }
+            _ => {}
+        }
+        for &next in &r.succ {
+            let slot = &mut must[next as usize];
+            if let Some(prior) = slot {
+                prior.retain(|loan| active.contains(loan));
+            } else {
+                *slot = Some(active.clone());
+            }
+        }
     }
     let mut points = Vec::new();
     let mut uses = Vec::new();

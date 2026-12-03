@@ -209,3 +209,27 @@ P|3|V|0|0|0|0|2|-|-|0|0\nEND\n"
         BridgeError::Invalid("E_WIRE_CFG_NOT_CLOSED_DAG")
     );
 }
+
+fn joined_loan(end_left: bool, write: bool) -> String {
+    let left = if end_left { "P|3|E|1|0|0|0|5|-|-|0|0" } else { "P|3|V|0|0|0|0|5|-|-|0|0" };
+    let join = if write { "P|5|S|0|0|0|1|6|-|-|0|0" } else { "P|5|V|0|0|0|0|6|1:0|-|0|0" };
+    let exclusive = u8::from(write);
+    format!("{CONTRACT}\nF|main|1|7\nP|1|I|1|0|{exclusive}|0|2|-|-|0|0\nP|2|C|0|0|0|0|3,4|-|-|0|0\n{left}\nP|4|V|0|0|0|0|5|-|-|0|0\n{join}\nP|6|E|1|0|0|0|7|-|-|0|0\nP|7|R|0|0|0|0|-|-|-|0|0\nEND\n")
+}
+
+#[test]
+fn join_requires_loan_active_on_every_incoming_path() {
+    for write in [false, true] {
+        assert!(analyze_manifest(&joined_loan(false, write)).is_ok());
+        let killed = joined_loan(true, write);
+        assert_eq!(
+            analyze_manifest(&killed).unwrap_err(),
+            BridgeError::Invalid("E_WIRE_BORROWED_LOAD_HAS_NO_LIVE_LOAN")
+        );
+        // Reverse predecessor enumeration: intersection is order-independent.
+        assert_eq!(
+            analyze_manifest(&killed.replace("|3,4|", "|4,3|")).unwrap_err(),
+            BridgeError::Invalid("E_WIRE_BORROWED_LOAD_HAS_NO_LIVE_LOAN")
+        );
+    }
+}
