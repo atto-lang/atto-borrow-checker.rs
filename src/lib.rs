@@ -13,6 +13,7 @@ pub mod actor_arena_ref32_v1;
 /// Independent model: no guest runtime or authenticated EOF capability.
 pub mod actor_protocol_v1;
 pub mod actor_ref32_guarded_v1;
+pub mod actor_ref32_v1;
 /// Independent bounded source-derived diamond CFG verifier.
 pub mod actor_source_cfg_v1;
 /// Strict standalone verifier of restricted source-bound actor guard event reports.
