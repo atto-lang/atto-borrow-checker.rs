@@ -1,0 +1,387 @@
+//! `atto-borrow-conform`: run the canonical checker as the conformance oracle
+//! for the `atto-source.*` backends.
+//!
+//! Exit status: 0 conformant, 1 nonconformant, 2 usage or input error.
+//! Output is JSON Lines on stdout; the final line is a `summary` object.
+
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::process::ExitCode;
+
+use atto_borrow_checker::conformance_v1::{
+    self, compare_graph_results, cross_check_with, decode_backend_record, decode_graph_corpus,
+    decode_graph_result, run_graph_corpus, CrossPolicy, GraphCorpus, REGISTRY,
+};
+use atto_borrow_checker::conformance_v1::{EngineMode, Verdict};
+use atto_borrow_checker::hybrid_v1::Engine;
+use atto_borrow_checker::wire_v1::{self, parse_json, write_json, Json, MAX_DOCUMENT_BYTES};
+
+const USAGE: &str = "usage:
+  atto-borrow-conform graph-cases <graph-cases.json>
+      Canonical self-conformance over the L1 corpus.
+  atto-borrow-conform graph-results <graph-cases.json> <results.jsonl> [--require-full]
+      L1: compare one backend engine's graph results to the corpus (exact codes).
+      UNSUPPORTED cases are tolerated coverage gaps unless --require-full.
+  atto-borrow-conform verify-mir <mir.json|->
+      Canonically verify one atto-borrow-mir-v1 function.
+  atto-borrow-conform cross-check <report.jsonl|-> [--allow-stricter] [--require-mir] [--engine v0|hybrid]
+      L3: re-verify each backend-exported function and classify disagreement.
+  atto-borrow-conform registry
+      Print the canonical code registry as TSV (code, class, families).";
+
+fn read_input(path: &str) -> Result<String, String> {
+    let mut text = String::new();
+    if path == "-" {
+        std::io::stdin()
+            .take(MAX_DOCUMENT_BYTES as u64 * 64 + 1)
+            .read_to_string(&mut text)
+            .map_err(|e| format!("stdin: {e}"))?;
+    } else {
+        text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    }
+    return Ok(text);
+}
+
+fn parse_doc(path: &str) -> Result<Json, String> {
+    let text = read_input(path)?;
+    return parse_json(&text).map_err(|e| format!("{path}: {e}"));
+}
+
+/// Non-empty, non-comment lines of a JSON Lines file, each parsed.
+fn parse_lines(path: &str) -> Result<Vec<(usize, Json)>, String> {
+    let text = read_input(path)?;
+    let mut out = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let value = parse_json(trimmed).map_err(|e| format!("{path}:{}: {e}", index + 1))?;
+        out.push((index + 1, value));
+    }
+    return Ok(out);
+}
+
+fn obj(fields: Vec<(&str, Json)>) -> Json {
+    return Json::Obj(
+        fields
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    );
+}
+
+fn s(v: &str) -> Json {
+    return Json::Str(v.to_string());
+}
+
+fn opt_s(v: Option<&str>) -> Json {
+    return v.map_or(Json::Null, s);
+}
+
+fn counts_json(counts: &BTreeMap<&'static str, u64>) -> Json {
+    return Json::Obj(
+        counts
+            .iter()
+            .map(|(k, v)| (k.to_string(), Json::Int(*v)))
+            .collect(),
+    );
+}
+
+fn load_corpus(path: &str) -> Result<GraphCorpus, String> {
+    return decode_graph_corpus(&parse_doc(path)?).map_err(|e| format!("{path}: {e}"));
+}
+
+fn cmd_graph_cases(path: &str) -> Result<bool, String> {
+    let corpus = load_corpus(path)?;
+    let outcomes = run_graph_corpus(&corpus);
+    let mut failures = 0u64;
+    for outcome in &outcomes {
+        if !outcome.conforms {
+            failures += 1;
+        }
+        println!(
+            "{}",
+            write_json(&obj(vec![
+                ("case", s(&outcome.id)),
+                ("expected", opt_s(outcome.expected.as_deref())),
+                ("canonical", outcome.actual.to_json()),
+                ("conforms", Json::Bool(outcome.conforms)),
+            ]))
+        );
+    }
+    println!(
+        "{}",
+        write_json(&obj(vec![(
+            "summary",
+            obj(vec![
+                ("level", s("L1-canonical")),
+                ("schema", s(&corpus.schema)),
+                (
+                    "engine",
+                    s(if corpus.engine == EngineMode::Hybrid {
+                        "hybrid"
+                    } else {
+                        "v0"
+                    }),
+                ),
+                ("cases", Json::Int(outcomes.len() as u64)),
+                ("failures", Json::Int(failures)),
+            ]),
+        )]))
+    );
+    return Ok(failures == 0);
+}
+
+fn cmd_graph_results(
+    corpus_path: &str,
+    results_path: &str,
+    require_full: bool,
+) -> Result<bool, String> {
+    let corpus = load_corpus(corpus_path)?;
+    let mut results = Vec::new();
+    let mut backend: Option<String> = None;
+    for (line, value) in parse_lines(results_path)? {
+        let result =
+            decode_graph_result(&value).map_err(|e| format!("{results_path}:{line}: {e}"))?;
+        match &backend {
+            None => backend = Some(result.backend.clone()),
+            Some(b) if *b != result.backend => {
+                return Err(format!(
+                    "{results_path}:{line}: mixed backends {b:?} and {:?}",
+                    result.backend
+                ))
+            }
+            Some(_) => {}
+        }
+        results.push(result);
+    }
+    let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
+    let mut failures = 0u64;
+    for (case, class) in compare_graph_results(&corpus, &results) {
+        *counts.entry(class.name()).or_default() += 1;
+        if class.fails(require_full) {
+            failures += 1;
+        }
+        println!(
+            "{}",
+            write_json(&obj(vec![("case", s(&case)), ("class", s(class.name()))]))
+        );
+    }
+    println!(
+        "{}",
+        write_json(&obj(vec![(
+            "summary",
+            obj(vec![
+                ("level", s("L1-backend")),
+                ("backend", opt_s(backend.as_deref())),
+                ("cases", Json::Int(corpus.cases.len() as u64)),
+                ("requireFull", Json::Bool(require_full)),
+                ("failures", Json::Int(failures)),
+                ("counts", counts_json(&counts)),
+            ]),
+        )]))
+    );
+    return Ok(failures == 0);
+}
+
+fn cmd_verify_mir(path: &str) -> Result<bool, String> {
+    let doc = parse_doc(path)?;
+    let mir = wire_v1::decode_mir(&doc, "").map_err(|e| format!("{path}: {e}"))?;
+    let (verdict, engine) = conformance_v1::verdict_for_mir_with(&mir, EngineMode::Hybrid);
+    let mut json = canonical_json(&verdict, engine);
+    let memory = conformance_v1::memory_plan(&verdict, &conformance_v1::program_of_mir(&mir));
+    if let Json::Obj(fields) = &mut json {
+        fields.push((
+            "memory".to_string(),
+            memory
+                .as_ref()
+                .map_or(Json::Null, conformance_v1::memory_json),
+        ));
+    }
+    println!("{}", write_json(&json));
+    return Ok(verdict.is_accept());
+}
+
+fn canonical_json(verdict: &Verdict, engine: Engine) -> Json {
+    let mut json = verdict.to_json();
+    if let Json::Obj(fields) = &mut json {
+        fields.push(("engine".to_string(), s(engine.name())));
+    }
+    return json;
+}
+
+fn cmd_cross_check(path: &str, policy: CrossPolicy, mode: EngineMode) -> Result<bool, String> {
+    let mut cyclic_decided = 0u64;
+    let mut strategies: BTreeMap<&'static str, u64> = BTreeMap::new();
+    let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
+    let mut per_backend: BTreeMap<String, BTreeMap<&'static str, u64>> = BTreeMap::new();
+    let mut failures = 0u64;
+    let mut records = 0u64;
+    for (line, value) in parse_lines(path)? {
+        let record = decode_backend_record(&value).map_err(|e| format!("{path}:{line}: {e}"))?;
+        records += 1;
+        let (canonical, class) = cross_check_with(&record, mode);
+        // Zero-GC plan for every canonically accepted exported function.
+        let memory = match (&canonical, record.mir.as_ref()) {
+            (Some((verdict, _)), Ok(mir)) => {
+                conformance_v1::memory_plan(verdict, &conformance_v1::program_of_mir(mir))
+            }
+            _ => None,
+        };
+        if let Some(plan) = &memory {
+            *strategies.entry(plan.strategy.name()).or_default() += 1;
+        }
+        if matches!(canonical, Some((_, Engine::CyclicV1))) {
+            cyclic_decided += 1;
+        }
+        let fails = class.fails(policy);
+        if fails {
+            failures += 1;
+        }
+        *counts.entry(class.name()).or_default() += 1;
+        *per_backend
+            .entry(record.backend.clone())
+            .or_default()
+            .entry(class.name())
+            .or_default() += 1;
+        println!(
+            "{}",
+            write_json(&obj(vec![
+                ("line", Json::Int(line as u64)),
+                ("backend", s(&record.backend)),
+                ("compilerGitSha", s(&record.compiler_git_sha)),
+                ("sourcePath", s(&record.source_path)),
+                ("case", opt_s(record.case.as_deref())),
+                ("function", s(&record.function)),
+                (
+                    "local",
+                    obj(vec![
+                        (
+                            "verdict",
+                            s(if record.local.accept {
+                                "accept"
+                            } else {
+                                "reject"
+                            }),
+                        ),
+                        ("code", opt_s(record.local.code.as_deref())),
+                    ]),
+                ),
+                (
+                    "canonical",
+                    canonical
+                        .as_ref()
+                        .map_or(Json::Null, |(v, e)| canonical_json(v, *e)),
+                ),
+                (
+                    "memory",
+                    memory
+                        .as_ref()
+                        .map_or(Json::Null, conformance_v1::memory_json),
+                ),
+                (
+                    "mirUnavailable",
+                    opt_s(record.mir.as_ref().err().map(String::as_str)),
+                ),
+                ("class", s(class.name())),
+                ("fails", Json::Bool(fails)),
+            ]))
+        );
+    }
+    if records == 0 {
+        return Err(format!("{path}: report contains no function records"));
+    }
+    println!(
+        "{}",
+        write_json(&obj(vec![(
+            "summary",
+            obj(vec![
+                ("level", s("L3-cross-check")),
+                ("records", Json::Int(records)),
+                ("failures", Json::Int(failures)),
+                ("allowStricter", Json::Bool(policy.allow_stricter)),
+                ("requireMir", Json::Bool(policy.require_mir)),
+                (
+                    "engine",
+                    s(if mode == EngineMode::Hybrid {
+                        "hybrid"
+                    } else {
+                        "v0"
+                    }),
+                ),
+                ("decidedByCyclicV1", Json::Int(cyclic_decided)),
+                ("memoryStrategies", counts_json(&strategies)),
+                ("counts", counts_json(&counts)),
+                (
+                    "byBackend",
+                    Json::Obj(
+                        per_backend
+                            .iter()
+                            .map(|(b, c)| (b.clone(), counts_json(c)))
+                            .collect(),
+                    ),
+                ),
+            ]),
+        )]))
+    );
+    return Ok(failures == 0);
+}
+
+fn cmd_registry() -> Result<bool, String> {
+    println!("code\tclass\tfamilies");
+    for info in REGISTRY {
+        println!(
+            "{}\t{}\t{}",
+            info.code,
+            info.class.name(),
+            info.families.join(",")
+        );
+    }
+    return Ok(true);
+}
+
+fn run(args: &[String]) -> Result<bool, String> {
+    let rest: Vec<&str> = args.iter().map(String::as_str).collect();
+    return match rest.as_slice() {
+        ["graph-cases", corpus] => cmd_graph_cases(corpus),
+        ["graph-results", corpus, results] => cmd_graph_results(corpus, results, false),
+        ["graph-results", corpus, results, "--require-full"] => {
+            cmd_graph_results(corpus, results, true)
+        }
+        ["verify-mir", mir] => cmd_verify_mir(mir),
+        ["cross-check", report, flags @ ..] => {
+            let mut policy = CrossPolicy::default();
+            let mut mode = EngineMode::Hybrid;
+            let mut flags = flags.iter();
+            while let Some(flag) = flags.next() {
+                match *flag {
+                    "--allow-stricter" => policy.allow_stricter = true,
+                    "--require-mir" => policy.require_mir = true,
+                    "--engine" => {
+                        mode = flags
+                            .next()
+                            .and_then(|m| EngineMode::parse(m))
+                            .ok_or_else(|| format!("--engine needs v0 or hybrid\n{USAGE}"))?;
+                    }
+                    other => return Err(format!("unknown flag {other}\n{USAGE}")),
+                }
+            }
+            cmd_cross_check(report, policy, mode)
+        }
+        ["registry"] => cmd_registry(),
+        _ => Err(USAGE.to_string()),
+    };
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    return match run(&args) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::from(2)
+        }
+    };
+}
