@@ -1,5 +1,5 @@
-// Abstract cross-domain placement and lifetime contract. All arithmetic is
-// mathematical integer arithmetic; production backends must refine it.
+; Abstract cross-domain placement and lifetime contract. All arithmetic is
+; mathematical integer arithmetic; production backends must refine it.
 (set-logic QF_LIA)
 (declare-const base Int)
 (declare-const size Int)
