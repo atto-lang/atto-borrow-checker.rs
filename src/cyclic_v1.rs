@@ -8,6 +8,7 @@
 //! indices, overlapping unions and unproven aliases cannot use sibling fields.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use crate::index_loan_ranges_v1::{ArrayLayout, IndexRange};
 
 const MAX_BLOCKS: usize = 1024;
 const MAX_ROOTS: usize = 2048;
@@ -44,6 +45,31 @@ impl Place {
 
     fn overlaps(&self, other: &Self) -> bool {
         self.is_prefix_of(other) || other.is_prefix_of(self)
+    }
+}
+
+/// A single fixed projected field of a live, nonrelocating array allocation.
+/// The producer must establish canonical root identity, layout, generation,
+/// complete evaluated-index coverage for every operation and independent
+/// loan release rights. Range labels are local proof IDs, NOT field IDs,
+/// addresses, runtime tokens or raw guest/index metadata.
+#[derive(Clone, Debug)]
+pub struct IndexRootProof {
+    pub root: u32,
+    pub layout: ArrayLayout,
+    pub ranges: Vec<(u32, IndexRange)>,
+}
+type RangeTable = BTreeMap<u32, (ArrayLayout, BTreeMap<u32, IndexRange>)>;
+
+fn overlaps(a: &Place, b: &Place, ranges: &RangeTable) -> bool {
+    if a.root != b.root { return false; }
+    let Some((layout, slots)) = ranges.get(&a.root) else { return a.overlaps(b); };
+    match (a.fields.as_slice(), b.fields.as_slice()) {
+        ([x], [y]) => match (slots.get(x), slots.get(y)) {
+            (Some(x), Some(y)) => !layout.ranges_disjoint(*x, *y).unwrap_or(false),
+            _ => true,
+        },
+        _ => true, // Whole root or malformed projection always conflicts.
     }
 }
 
@@ -150,18 +176,18 @@ impl State {
             + self.definitely_loans.len()
     }
 
-    fn moved_overlap(&self, place: &Place) -> bool {
-        self.maybe_moved.iter().any(|p| p.overlaps(place))
+    fn moved_overlap(&self, place: &Place, ranges: &RangeTable) -> bool {
+        self.maybe_moved.iter().any(|p| overlaps(p, place, ranges))
     }
 
-    fn loan_overlap(&self, place: &Place) -> bool {
-        self.maybe_loans.values().any(|(p, _)| p.overlaps(place))
+    fn loan_overlap(&self, place: &Place, ranges: &RangeTable) -> bool {
+        self.maybe_loans.values().any(|(p, _)| overlaps(p, place, ranges))
     }
 
-    fn exclusive_overlap(&self, place: &Place) -> bool {
+    fn exclusive_overlap(&self, place: &Place, ranges: &RangeTable) -> bool {
         self.maybe_loans
             .values()
-            .any(|(p, kind)| *kind == LoanKind::Exclusive && p.overlaps(place))
+            .any(|(p, kind)| *kind == LoanKind::Exclusive && overlaps(p, place, ranges))
     }
 
     fn mark_moved(&mut self, place: Place) {
@@ -211,7 +237,7 @@ struct Validated<'a> {
     operations: usize,
 }
 
-fn validate(program: &Program) -> Result<Validated<'_>, CheckError> {
+fn validate<'a>(program: &'a Program, ranges: &RangeTable) -> Result<Validated<'a>, CheckError> {
     if program.blocks.is_empty()
         || program.blocks.len() > MAX_BLOCKS
         || program.roots.len() > MAX_ROOTS
@@ -287,6 +313,27 @@ fn validate(program: &Program) -> Result<Validated<'_>, CheckError> {
                     ));
                 }
             }
+            if let Some(place) = place_of(op) {
+                if let Some((_, slots)) = ranges.get(&place.root) {
+                    // No allocation replacement, partial moves, ownership
+                    // transfer or shape-changing whole-root writes in v1.
+                    let valid = match op {
+                        Op::Read(_) => place.fields.is_empty() ||
+                            matches!(place.fields.as_slice(), [id] if slots.contains_key(id)),
+                        Op::Write(_) | Op::Borrow { .. } =>
+                            matches!(place.fields.as_slice(), [id] if slots.contains_key(id)),
+                        _ => false,
+                    };
+                    if !valid {
+                        return Err(failure(Code::InvalidIr, block.id, index,
+                            "unproven or unsupported indexed operation"));
+                    }
+                }
+            }
+            if !ranges.is_empty() && matches!(op, Op::Suspend) {
+                return Err(failure(Code::UnsupportedSuspension, block.id, index,
+                    "indexed certificates do not cross suspension"));
+            }
             if let Op::Borrow { loan, .. } = op {
                 if *loan == 0 || !loans.insert(*loan) {
                     return Err(failure(
@@ -336,6 +383,7 @@ fn apply(
     op: &Op,
     state: &mut State,
     roots: &BTreeMap<u32, &Root>,
+    ranges: &RangeTable,
     block: u32,
     index: usize,
 ) -> Result<(), CheckError> {
@@ -343,10 +391,10 @@ fn apply(
     match op {
         Op::Nop => {}
         Op::Read(p) => {
-            if state.moved_overlap(p) {
+            if state.moved_overlap(p, ranges) {
                 return Err(error(Code::UseAfterMove, "read of possibly moved place"));
             }
-            if state.exclusive_overlap(p) {
+            if state.exclusive_overlap(p, ranges) {
                 return Err(error(
                     Code::LoanConflict,
                     "owner read overlaps exclusive loan",
@@ -357,21 +405,21 @@ fn apply(
             if !roots[&p.root].is_copy {
                 return Err(error(Code::NotCopy, "type lacks verified Copy property"));
             }
-            if state.moved_overlap(p) {
+            if state.moved_overlap(p, ranges) {
                 return Err(error(Code::UseAfterMove, "copy of possibly moved place"));
             }
-            if state.exclusive_overlap(p) {
+            if state.exclusive_overlap(p, ranges) {
                 return Err(error(Code::LoanConflict, "copy overlaps exclusive loan"));
             }
         }
         Op::Write(p) => {
-            if state.moved_overlap(p) {
+            if state.moved_overlap(p, ranges) {
                 return Err(error(
                     Code::UseAfterMove,
                     "write requires owned initialized place; use checked reinitialization",
                 ));
             }
-            if state.loan_overlap(p) {
+            if state.loan_overlap(p, ranges) {
                 return Err(error(Code::LoanConflict, "write overlaps an active loan"));
             }
         }
@@ -387,14 +435,14 @@ fn apply(
                     "exact place not definitely moved on all incoming paths",
                 ));
             }
-            if state.loan_overlap(p) {
+            if state.loan_overlap(p, ranges) {
                 return Err(error(
                     Code::LoanConflict,
                     "reinitialization overlaps a loan",
                 ));
             }
-            state.maybe_moved.retain(|m| !p.overlaps(m));
-            state.definitely_moved.retain(|m| !p.overlaps(m));
+            state.maybe_moved.retain(|m| !overlaps(p, m, ranges));
+            state.definitely_moved.retain(|m| !overlaps(p, m, ranges));
         }
         Op::Move(p) | Op::Drop(p) | Op::Transfer(p) => {
             if let Op::Transfer(_) = op {
@@ -405,24 +453,24 @@ fn apply(
                     ));
                 }
             }
-            if state.moved_overlap(p) {
+            if state.moved_overlap(p, ranges) {
                 return Err(error(Code::UseAfterMove, "consume of possibly moved place"));
             }
-            if state.loan_overlap(p) {
+            if state.loan_overlap(p, ranges) {
                 return Err(error(Code::LoanConflict, "consume overlaps an active loan"));
             }
             state.mark_moved(p.clone());
         }
         Op::Borrow { loan, place, kind } => {
-            if state.moved_overlap(place) {
+            if state.moved_overlap(place, ranges) {
                 return Err(error(Code::UseAfterMove, "borrow of possibly moved place"));
             }
             if state.maybe_loans.contains_key(loan) {
                 return Err(error(Code::LoanConflict, "LoanId already active"));
             }
             let conflicts = match kind {
-                LoanKind::Exclusive => state.loan_overlap(place),
-                LoanKind::Shared => state.exclusive_overlap(place),
+                LoanKind::Exclusive => state.loan_overlap(place, ranges),
+                LoanKind::Shared => state.exclusive_overlap(place, ranges),
             };
             if conflicts {
                 return Err(error(
@@ -473,6 +521,40 @@ pub fn check(program: &Program) -> Result<Report, CheckError> {
     check_with_work_budget(program, MAX_ANALYSIS_WORK)
 }
 
+/// Check the restricted cyclic IR with trusted, complete same-field range
+/// facts. Does NOT authenticate the producer or widen ordinary check().
+/// Other roots retain nominal field projection semantics. No suspension,
+/// allocation replacement or ownership-moving operations on certified roots.
+pub fn check_certified_index_ranges(
+    program: &Program, proofs: &[IndexRootProof],
+) -> Result<Report, CheckError> {
+    let err = |code, msg| failure(code, program.entry, 0, msg);
+    if proofs.is_empty() || proofs.len() > 64 || program.roots.len() > MAX_ROOTS {
+        return Err(err(Code::ResourceLimit, "indexed proof root budget"));
+    }
+    let mut total = 0usize;
+    let mut table = RangeTable::new();
+    for proof in proofs {
+        total = total.saturating_add(proof.ranges.len());
+        if proof.ranges.is_empty() || total > MAX_LOANS {
+            return Err(err(Code::ResourceLimit, "indexed proof range budget"));
+        }
+        if !program.roots.iter().any(|root| root.id == proof.root) ||
+            table.contains_key(&proof.root) {
+            return Err(err(Code::InvalidIr, "unknown or duplicate indexed root"));
+        }
+        let mut slots = BTreeMap::new();
+        for &(id, range) in &proof.ranges {
+            if id == 0 || proof.layout.ranges_disjoint(range, range).is_err() ||
+                slots.insert(id, range).is_some() {
+                return Err(err(Code::InvalidIr, "invalid or duplicate index certificate"));
+            }
+        }
+        table.insert(proof.root, (proof.layout, slots));
+    }
+    check_with_ranges(program, MAX_ANALYSIS_WORK, &table)
+}
+
 fn charge(work: &mut usize, cost: usize, block: u32, operation: usize) -> Result<(), CheckError> {
     *work = work.checked_sub(cost).ok_or_else(|| {
         failure(
@@ -485,12 +567,16 @@ fn charge(work: &mut usize, cost: usize, block: u32, operation: usize) -> Result
     Ok(())
 }
 
-fn check_with_work_budget(program: &Program, mut work: usize) -> Result<Report, CheckError> {
+fn check_with_work_budget(program: &Program, work: usize) -> Result<Report, CheckError> {
+    check_with_ranges(program, work, &RangeTable::new())
+}
+
+fn check_with_ranges(program: &Program, mut work: usize, ranges: &RangeTable) -> Result<Report, CheckError> {
     let Validated {
         roots,
         blocks,
         operations,
-    } = validate(program)?;
+    } = validate(program, ranges)?;
     let mut entry_states = BTreeMap::new();
     entry_states.insert(program.entry, State::default());
     let mut queue = VecDeque::from([program.entry]);
@@ -515,7 +601,7 @@ fn check_with_work_budget(program: &Program, mut work: usize) -> Result<Report, 
             // Charge for the potentially scanned loan/place sets as well as
             // the instruction. An iteration cap alone permits huge inner work.
             charge(&mut work, 1 + state.facts(), block_id, index)?;
-            apply(op, &mut state, &roots, block_id, index)?;
+            apply(op, &mut state, &roots, ranges, block_id, index)?;
         }
         if block.successors.is_empty() && !state.maybe_loans.is_empty() {
             return Err(failure(
@@ -944,5 +1030,83 @@ mod tests {
         let error = check(&ir).unwrap_err();
         assert_eq!(error.code, Code::ResourceLimit);
         assert_eq!(error.message, "retained state budget exceeded");
+    }
+}
+
+#[cfg(test)]
+mod certified_range_tests {
+    use super::*;
+    fn slot(i: u32) -> Place { Place::root(1).field(i) }
+    fn program(ops: Vec<Op>) -> Program {
+        Program { roots: vec![Root { id: 1, is_copy: false, is_transferable: false }],
+            blocks: vec![Block { id: 0, ops, successors: vec![] }], entry: 0 }
+    }
+    fn loan(id: u32, i: u32, kind: LoanKind) -> Op {
+        Op::Borrow { loan:id, place:slot(i), kind }
+    }
+    fn proof() -> IndexRootProof {
+        IndexRootProof { root:1, layout:ArrayLayout::new(3, 8, 5, 1, 3).unwrap(),
+            ranges:vec![(1,IndexRange{lo:0,hi:3}),(2,IndexRange{lo:3,hi:6}),
+                (3,IndexRange{lo:2,hi:4}),(4,IndexRange{lo:0,hi:3})] }
+    }
+    #[test]
+    fn range_conflicts_not_label_equality() {
+        use LoanKind::*;
+        let p=proof();
+        let ok=program(vec![loan(10,1,Exclusive),loan(11,2,Exclusive),
+            Op::WriteThrough(10),Op::WriteThrough(11),Op::EndLoan(11),Op::EndLoan(10)]);
+        check_certified_index_ranges(&ok,&[p.clone()]).unwrap();
+        for i in [3,4] {
+            let ir=program(vec![loan(10,1,Exclusive),loan(11,i,Shared),Op::EndLoan(11),Op::EndLoan(10)]);
+            assert!(check(&ir).is_ok()); // Labels alone are not a valid range representation.
+            assert_eq!(check_certified_index_ranges(&ir,&[p.clone()]).unwrap_err().code,Code::LoanConflict);
+        }
+        let ir=program(vec![loan(10,1,Shared),loan(11,3,Shared),Op::EndLoan(11),Op::EndLoan(10)]);
+        check_certified_index_ranges(&ir,&[p]).unwrap();
+    }
+    #[test]
+    fn writes_reads_and_lifetime_fences() {
+        use LoanKind::*;
+        let p=proof();
+        for op in [Op::Read(slot(3)),Op::Write(slot(3)),Op::Read(Place::root(1))] {
+            let ir=program(vec![loan(10,1,Exclusive),op,Op::EndLoan(10)]);
+            assert_eq!(check_certified_index_ranges(&ir,&[p.clone()]).unwrap_err().code,Code::LoanConflict);
+        }
+        for op in [Op::Write(Place::root(1)),Op::Move(slot(2)),Op::Drop(Place::root(1)),
+            Op::Read(slot(99)),Op::Read(slot(1).field(2)),Op::Reinitialize(Place::root(1))] {
+            assert_eq!(check_certified_index_ranges(&program(vec![op]),&[p.clone()]).unwrap_err().code,Code::InvalidIr);
+        }
+        assert_eq!(check_certified_index_ranges(&program(vec![Op::Suspend]),&[p.clone()]).unwrap_err().code,Code::UnsupportedSuspension);
+        let ir=program(vec![loan(10,1,Exclusive),Op::Write(slot(2)),Op::EndLoan(10),Op::Write(slot(3))]);
+        check_certified_index_ranges(&ir,&[p]).unwrap();
+    }
+    #[test]
+    fn malformed_proofs_reject_even_when_unused() {
+        let ir=program(vec![Op::Nop]);
+        for ranges in [vec![(0,IndexRange{lo:0,hi:1})],vec![(1,IndexRange{lo:0,hi:0})],
+            vec![(1,IndexRange{lo:0,hi:9})],vec![(1,IndexRange{lo:0,hi:1});2]] {
+            let mut p=proof();p.ranges=ranges;
+            assert_eq!(check_certified_index_ranges(&ir,&[p]).unwrap_err().code,Code::InvalidIr);
+        }
+        assert_eq!(check_certified_index_ranges(&ir,&[proof(),proof()]).unwrap_err().code,Code::InvalidIr);
+    }
+    #[test]
+    fn exhaustive_range_pair_admission() {
+        use LoanKind::*;
+        let mut cases=0;let mut admitted=0;
+        for lo in 0..8 { for hi in lo+1..=8 {
+          for l in 0..8 { for h in l+1..=8 {
+            for a in [Shared,Exclusive] { for b in [Shared,Exclusive] {
+                let mut p=proof();p.ranges=vec![(1,IndexRange{lo,hi}),(2,IndexRange{lo:l,hi:h})];
+                let ir=program(vec![loan(10,1,a),loan(11,2,b),Op::EndLoan(11),Op::EndLoan(10)]);
+                let concrete_overlap=(lo..hi).any(|i|(l..h).any(|j|i==j));
+                let expected=(!concrete_overlap)||(a==Shared&&b==Shared);
+                assert_eq!(check_certified_index_ranges(&ir,&[p]).is_ok(),expected);
+                cases+=1;admitted+=usize::from(expected);
+            }}
+          }}
+        }}
+        assert_eq!(cases,5184);
+        println!("CERTIFIED_RANGE_ADMISSION cases={cases} admitted={admitted}");
     }
 }
