@@ -25,12 +25,12 @@ jobs:
       - run: |
           set -euo pipefail
           cargo test --locked --lib certified_range_tests -- --nocapture | tee "$RUNNER_TEMP/certified.log"
-          grep -F 'test result: ok. 5 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/certified.log"
-          grep -F 'CERTIFIED_RANGE_ADMISSION cases=5184 admitted=' "$RUNNER_TEMP/certified.log"
+          grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/certified.log"
+          grep -F 'CERTIFIED_RANGE_ADMISSION cases=5184 admitted=2556' "$RUNNER_TEMP/certified.log"
           cargo test --locked --lib
       - run: |
           if ! command -v z3; then sudo apt-get update -qq && sudo apt-get install -y z3; fi
           z3 --version
           actual="$(z3 -T:30 verification/formal/certified-index-admission.smt2)"
           printf '%s\n' "$actual"
-          test "$actual" = "$(printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat')"
+          test "$actual" = "$(printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat\nunsat\nsat\nsat')"
