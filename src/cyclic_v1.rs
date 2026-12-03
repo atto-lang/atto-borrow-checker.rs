@@ -523,8 +523,10 @@ pub fn check(program: &Program) -> Result<Report, CheckError> {
 
 /// Check the restricted cyclic IR with trusted, complete same-field range
 /// facts. Does NOT authenticate the producer or widen ordinary check().
-/// Other roots retain nominal field projection semantics. No suspension,
-/// allocation replacement or ownership-moving operations on certified roots.
+/// Every root must have an indexed proof in one common arena, with disjoint
+/// full allocation spans. No nominal fallback, suspension, allocation
+/// replacement or ownership-moving operations. Actual generation/liveness
+/// and arena identity remain trusted producer obligations.
 pub fn check_certified_index_ranges(
     program: &Program, proofs: &[IndexRootProof],
 ) -> Result<Report, CheckError> {
@@ -532,8 +534,12 @@ pub fn check_certified_index_ranges(
     if proofs.is_empty() || proofs.len() > 64 || program.roots.len() > MAX_ROOTS {
         return Err(err(Code::ResourceLimit, "indexed proof root budget"));
     }
+    if proofs.len() != program.roots.len() {
+        return Err(err(Code::InvalidIr, "incomplete indexed root coverage"));
+    }
     let mut total = 0usize;
     let mut table = RangeTable::new();
+    let mut spans = Vec::with_capacity(proofs.len());
     for proof in proofs {
         total = total.saturating_add(proof.ranges.len());
         if proof.ranges.is_empty() || total > MAX_LOANS {
@@ -550,7 +556,12 @@ pub fn check_certified_index_ranges(
                 return Err(err(Code::InvalidIr, "invalid or duplicate index certificate"));
             }
         }
+        spans.push(proof.layout.allocation_span());
         table.insert(proof.root, (proof.layout, slots));
+    }
+    spans.sort_unstable();
+    if spans.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return Err(err(Code::InvalidIr, "overlapping indexed allocation spans"));
     }
     check_with_ranges(program, MAX_ANALYSIS_WORK, &table)
 }
@@ -1113,6 +1124,29 @@ mod certified_range_tests {
         ir.blocks[1].ops.remove(2);
         assert!(check_certified_index_ranges(&ir,&[p]).is_err());
     }
+    #[test]
+    fn incomplete_roots_and_cross_root_aliases_reject() {
+        use LoanKind::*;
+        let mut ir=program(vec![loan(10,1,Exclusive),
+            Op::Borrow{loan:11,place:Place::root(2).field(1),kind:Exclusive},
+            Op::EndLoan(11),Op::EndLoan(10)]);
+        ir.roots.push(Root{id:2,is_copy:false,is_transferable:false});
+        let a=proof();
+        let mut b=proof(); b.root=2;
+        assert_eq!(check_certified_index_ranges(&ir,&[a.clone()]).unwrap_err().code,Code::InvalidIr);
+        assert_eq!(check_certified_index_ranges(&ir,&[a.clone(),b.clone()]).unwrap_err().code,Code::InvalidIr);
+        // Even disjoint projected fields cannot disguise overlapping allocations.
+        b.layout=ArrayLayout::new(42,8,5,4,1).unwrap();
+        assert_eq!(check_certified_index_ranges(&ir,&[a.clone(),b.clone()]).unwrap_err().code,Code::InvalidIr);
+        b.layout=ArrayLayout::new(43,8,5,1,3).unwrap();
+        check_certified_index_ranges(&ir,&[a.clone(),b.clone()]).unwrap();
+        // Reverse proof ordering cannot alter the result.
+        check_certified_index_ranges(&ir,&[b.clone(),a.clone()]).unwrap();
+        b.layout=ArrayLayout::new((1u64<<32)-40,8,5,1,3).unwrap();
+        assert_eq!(b.layout.allocation_span().1,1u64<<32);
+        check_certified_index_ranges(&ir,&[a,b]).unwrap();
+    }
+
     #[test]
     fn exhaustive_range_pair_admission() {
         use LoanKind::*;
