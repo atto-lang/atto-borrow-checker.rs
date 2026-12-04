@@ -566,6 +566,44 @@ pub fn check_certified_index_ranges(
     check_with_ranges(program, MAX_ANALYSIS_WORK, &table)
 }
 
+/// Bind every indexed root to an opaque reference in one live actor arena.
+/// The arena borrow prevents mutation of this metadata model during checking.
+/// The returned Report is diagnostic evidence, NOT a reusable memory permit.
+/// The typed producer still proves nominal layout, evaluated-index coverage,
+/// complete effects and physical lifetime. No runtime pin or guest authority.
+pub fn check_arena_bound_index_ranges(
+    program: &Program,
+    arena: &crate::actor_arena_ref32_v1::ActorArenaRef32,
+    actor: u64,
+    generation: u64,
+    proofs: &[IndexRootProof],
+    bindings: &[(u32, crate::actor_arena_ref32_v1::Ref32)],
+) -> Result<Report, CheckError> {
+    let err = |msg| failure(Code::InvalidIr, program.entry, 0, msg);
+    if proofs.is_empty() || proofs.len() > 64 || bindings.len() != proofs.len()
+        || program.roots.len() != proofs.len() {
+        return Err(err("incomplete arena-bound root coverage"));
+    }
+    let mut refs = BTreeMap::new();
+    for &(root, reference) in bindings {
+        if root == 0 || refs.insert(root, reference).is_some() {
+            return Err(err("invalid or duplicate arena binding"));
+        }
+    }
+    for proof in proofs {
+        let reference = refs.remove(&proof.root).ok_or_else(|| err("missing arena binding"))?;
+        let span = arena.checked_allocation_span(reference, actor, generation)
+            .map_err(|_| err("invalid or stale arena allocation"))?;
+        if span != proof.layout.allocation_span() {
+            return Err(err("layout does not match exact allocation extent"));
+        }
+    }
+    if !refs.is_empty() {
+        return Err(err("unused arena binding"));
+    }
+    check_certified_index_ranges(program, proofs)
+}
+
 fn charge(work: &mut usize, cost: usize, block: u32, operation: usize) -> Result<(), CheckError> {
     *work = work.checked_sub(cost).ok_or_else(|| {
         failure(
