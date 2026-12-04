@@ -1,0 +1,22 @@
+name: Independent compiler loan CFG diagnostic
+on:
+  pull_request:
+    paths: ['src/**','tests/**','Cargo.toml','Cargo.lock','.github/workflows/compiler-loan-ssa-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git log -1 --format='%H %T'
+          cargo test --locked
+          cargo build --locked --bin atto-cfg-ssa-check
+          git diff --exit-code HEAD --
