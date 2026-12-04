@@ -31,6 +31,7 @@ jobs:
           set -euo pipefail
           node --test formal/closed-loan-path-oracle.test.mjs formal/check-closed-loan-proofs.test.mjs
           node formal/check-closed-loan-proofs.mjs
+          timeout 120s node formal/two-loan-path-oracle.mjs
       - name: Run independent Rust verifier tests and build CLI
         if: always() && steps.identity.outcome == 'success'
         run: |
