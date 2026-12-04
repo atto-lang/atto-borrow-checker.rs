@@ -253,6 +253,24 @@ fn one_function(name: String, entry: u32, rows: Vec<Row>) -> Result<FunctionRepo
         {
             return Err(invalid("E_WIRE_BORROWED_LOAD_HAS_NO_LIVE_LOAN"));
         }
+        // Explicit wire intervals are not SSA last-use intervals. Check
+        // conflicts even if a lexical loan has no subsequent value use.
+        if (r.trap || r.conditional) && !possible.is_empty() {
+            return Err(invalid("E_WIRE_UNPROVEN_EXCEPTION_OR_CONDITIONAL"));
+        }
+        let direct: BTreeSet<_> = r.direct.iter().copied().collect();
+        for loan in &possible {
+            let (owner, exclusive) = owners[loan];
+            if exclusive && direct.contains(&owner) {
+                return Err(invalid("E_WIRE_EXPLICIT_LOAN_OWNER_READ"));
+            }
+            if r.kind == Kind::Issue && owner == r.owner && (exclusive || r.flag == 1) {
+                return Err(invalid("E_WIRE_EXPLICIT_LOAN_CONFLICT"));
+            }
+            if r.kind == Kind::Set && owner == r.owner && *loan != r.via {
+                return Err(invalid("E_WIRE_EXPLICIT_LOAN_OWNER_WRITE"));
+            }
+        }
         match r.kind {
             Kind::Issue => {
                 active.insert(r.loan);

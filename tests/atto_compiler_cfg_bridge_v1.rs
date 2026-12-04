@@ -293,3 +293,66 @@ fn branch_local_loan_closed_before_join_is_valid() {
     ]);
     assert!(analyze_manifest(&wire).is_ok());
 }
+
+#[test]
+fn unused_explicit_exclusive_loan_still_conflicts() {
+    let wire = lifecycle_manifest(&[
+        "P|1|I|1|0|1|0|2|-|-|0|0",
+        "P|2|I|2|0|0|0|3|-|-|0|0",
+        "P|3|E|2|0|0|0|4|-|-|0|0",
+        "P|4|E|1|0|0|0|5|-|-|0|0",
+        "P|5|R|0|0|0|0|-|-|-|0|0",
+    ]);
+    assert_eq!(
+        analyze_manifest(&wire).unwrap_err(),
+        BridgeError::Invalid("E_WIRE_EXPLICIT_LOAN_CONFLICT")
+    );
+    assert!(analyze_manifest(&wire.replace("P|1|I|1|0|1|", "P|1|I|1|0|0|")).is_ok());
+}
+
+#[test]
+fn explicit_loan_protects_owner_even_without_future_value_use() {
+    for (operation, expected) in [
+        ("P|2|V|0|0|0|0|3|-|0|0|0", "E_WIRE_EXPLICIT_LOAN_OWNER_READ"),
+        ("P|2|S|0|0|0|0|3|-|-|0|0", "E_WIRE_EXPLICIT_LOAN_OWNER_WRITE"),
+        ("P|2|V|0|0|0|0|3|-|-|1|0", "E_WIRE_UNPROVEN_EXCEPTION_OR_CONDITIONAL"),
+        ("P|2|V|0|0|0|0|3|-|-|0|1", "E_WIRE_UNPROVEN_EXCEPTION_OR_CONDITIONAL"),
+    ] {
+        let wire = lifecycle_manifest(&[
+            "P|1|I|1|0|1|0|2|-|-|0|0",
+            operation,
+            "P|3|E|1|0|0|0|4|-|-|0|0",
+            "P|4|R|0|0|0|0|-|-|-|0|0",
+        ]);
+        assert_eq!(analyze_manifest(&wire).unwrap_err(), BridgeError::Invalid(expected));
+    }
+}
+
+#[test]
+fn possible_loan_on_one_branch_blocks_conflicting_join_operation() {
+    for edges in ["2,3", "3,2"] {
+        let condition = format!("P|1|C|0|0|0|0|{edges}|-|-|0|0");
+        let wire = lifecycle_manifest(&[
+            &condition,
+            "P|2|I|1|0|1|0|4|-|-|0|0",
+            "P|3|V|0|0|0|0|4|-|-|0|0",
+            "P|4|V|0|0|0|0|5|-|0|0|0",
+            "P|5|R|0|0|0|0|-|-|-|0|0",
+        ]);
+        assert_eq!(
+            analyze_manifest(&wire).unwrap_err(),
+            BridgeError::Invalid("E_WIRE_EXPLICIT_LOAN_OWNER_READ")
+        );
+    }
+}
+
+#[test]
+fn explicit_end_restores_owner_access_before_trap() {
+    let wire = lifecycle_manifest(&[
+        "P|1|I|1|0|1|0|2|-|-|0|0",
+        "P|2|E|1|0|0|0|3|-|-|0|0",
+        "P|3|S|0|0|0|0|4|-|0|1|0",
+        "P|4|R|0|0|0|0|-|-|-|0|0",
+    ]);
+    assert!(analyze_manifest(&wire).is_ok());
+}
