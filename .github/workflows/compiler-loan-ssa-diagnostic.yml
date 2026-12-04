@@ -38,5 +38,6 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --locked
+          cargo test --locked --release --test actual_bridge_path_oracle -- --nocapture
           cargo build --locked --bin atto-cfg-ssa-check
           git diff --exit-code HEAD --

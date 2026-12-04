@@ -20,6 +20,20 @@ const inventory = [
     ['must_only_misses_conflict', 'sat'],
     ['unused_explicit_loan_conflict', 'sat'],
   ]],
+  ['CyclicLoanLattice.smt2', [
+    ['join_preserves_valid_interval', 'unsat'],
+    ['join_upper_bounds', 'unsat'],
+    ['join_least_upper_bound', 'unsat'],
+    ['join_associative', 'unsat'],
+    ['gen_monotone', 'unsat'],
+    ['kill_monotone', 'unsat'],
+    ['preserve_monotone', 'unsat'],
+    ['conflict_rejection_persists', 'unsat'],
+    ['authority_rejection_persists', 'unsat'],
+    ['strict_join_bit_progress', 'unsat'],
+    ['wrong_must_union_grants_authority', 'sat'],
+    ['wrong_may_intersection_hides_conflict', 'sat'],
+  ]],
 ];
 
 export function verifySolverResult(result, expected) {
@@ -41,6 +55,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     total += expected.length;
     console.log(`${name}: ${expected.length} expected outcomes verified`);
   }
-  assert.equal(total, 13);
-  console.log('ABSTRACT_CLOSED_LOAN_SOLVER_OUTCOMES=13');
+  assert.equal(total, 25);
+  console.log('ABSTRACT_CLOSED_LOAN_SOLVER_OUTCOMES=25');
 }
