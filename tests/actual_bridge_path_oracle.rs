@@ -9,21 +9,18 @@ const OPS: usize = 12;
 const R: usize = 12;
 
 fn owner(loan: usize, same: bool) -> usize {
-    if same { 0 } else { loan }
+    if same {
+        0
+    } else {
+        loan
+    }
 }
 
 fn exclusive(loan: usize, mode: usize) -> bool {
     mode & (1 << loan) != 0
 }
 
-fn visit(
-    g: &[Vec<usize>; 4],
-    p: &[usize; 4],
-    n: usize,
-    live: u8,
-    same: bool,
-    mode: usize,
-) -> bool {
+fn visit(g: &[Vec<usize>; 4], p: &[usize; 4], n: usize, live: u8, same: bool, mode: usize) -> bool {
     let op = p[n];
     let has = |loan: usize| live & (1 << loan) != 0;
     let overlaps = |loan: usize| {
@@ -87,8 +84,7 @@ fn wire(g: &[Vec<usize>; 4], p: &[usize; 4], same: bool, mode: usize) -> String 
         let succ = if g[n].is_empty() {
             "-".to_owned()
         } else {
-            g[n]
-                .iter()
+            g[n].iter()
                 .map(|j| (j + 1).to_string())
                 .collect::<Vec<_>>()
                 .join(",")
