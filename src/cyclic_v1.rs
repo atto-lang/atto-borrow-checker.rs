@@ -590,6 +590,44 @@ pub fn check_certified_index_ranges(
     check_with_ranges(program, MAX_ANALYSIS_WORK, &table)
 }
 
+/// Bind every indexed root to an opaque reference in one live actor arena.
+/// The arena borrow prevents mutation of this metadata model during checking.
+/// The returned Report is diagnostic evidence, NOT a reusable memory permit.
+/// The typed producer still proves nominal layout, evaluated-index coverage,
+/// complete effects and physical lifetime. No runtime pin or guest authority.
+pub fn check_arena_bound_index_ranges(
+    program: &Program,
+    arena: &crate::actor_arena_ref32_v1::ActorArenaRef32,
+    actor: u64,
+    generation: u64,
+    proofs: &[IndexRootProof],
+    bindings: &[(u32, crate::actor_arena_ref32_v1::Ref32)],
+) -> Result<Report, CheckError> {
+    let err = |msg| failure(Code::InvalidIr, program.entry, 0, msg);
+    if proofs.is_empty() || proofs.len() > 64 || bindings.len() != proofs.len()
+        || program.roots.len() != proofs.len() {
+        return Err(err("incomplete arena-bound root coverage"));
+    }
+    let mut refs = BTreeMap::new();
+    for &(root, reference) in bindings {
+        if root == 0 || refs.insert(root, reference).is_some() {
+            return Err(err("invalid or duplicate arena binding"));
+        }
+    }
+    for proof in proofs {
+        let reference = refs.remove(&proof.root).ok_or_else(|| err("missing arena binding"))?;
+        let span = arena.checked_allocation_span(reference, actor, generation)
+            .map_err(|_| err("invalid or stale arena allocation"))?;
+        if span != proof.layout.allocation_span() {
+            return Err(err("layout does not match exact allocation extent"));
+        }
+    }
+    if !refs.is_empty() {
+        return Err(err("unused arena binding"));
+    }
+    check_certified_index_ranges(program, proofs)
+}
+
 fn charge(work: &mut usize, cost: usize, block: u32, operation: usize) -> Result<(), CheckError> {
     *work = work.checked_sub(cost).ok_or_else(|| {
         failure(
@@ -1361,5 +1399,91 @@ mod certified_range_tests {
         }
         assert_eq!(cases, 5184);
         println!("CERTIFIED_RANGE_ADMISSION cases={cases} admitted={admitted}");
+    }
+}
+
+#[cfg(test)]
+mod arena_bound_index_tests {
+    use super::*;
+    use crate::actor_arena_ref32_v1::ActorArenaRef32;
+    fn fixture() -> Program {
+        Program { roots: vec![Root{id:1,is_copy:false,is_transferable:false},
+            Root{id:2,is_copy:false,is_transferable:false}],
+            blocks:vec![Block{id:0,successors:vec![],ops:vec![
+                Op::Borrow{loan:1,place:Place::root(1).field(1),kind:LoanKind::Exclusive},
+                Op::Borrow{loan:2,place:Place::root(2).field(1),kind:LoanKind::Exclusive},
+                Op::WriteThrough(1),Op::WriteThrough(2),Op::EndLoan(2),Op::EndLoan(1)]}],entry:0 }
+    }
+    fn proof(root:u32,base:u64,count:u64)->IndexRootProof {
+        IndexRootProof{root,layout:ArrayLayout::new(base,count,4,0,4).unwrap(),
+            ranges:vec![(1,IndexRange{lo:0,hi:count})]}
+    }
+    #[test]
+    fn arena_identity_extent_and_retirement() {
+        let ir=fixture();
+        let mut arena=ActorArenaRef32::new(7,9,1024).unwrap();
+        let a=arena.allocate(16,4).unwrap();
+        let b=arena.allocate(16,4).unwrap();
+        let pa=proof(1,u64::from(a.offset()),4);
+        let pb=proof(2,u64::from(b.offset()),4);
+        let bindings=[(1,a),(2,b)];
+        check_arena_bound_index_ranges(&ir,&arena,7,9,&[pa.clone(),pb.clone()],&bindings).unwrap();
+        for (actor,generation) in [(8,9),(7,8),(0,9),(7,0)] {
+            assert!(check_arena_bound_index_ranges(&ir,&arena,actor,generation,&[pa.clone(),pb.clone()],&bindings).is_err());
+        }
+        let mut other=ActorArenaRef32::new(7,9,1024).unwrap();
+        let foreign=other.allocate(16,4).unwrap();
+        assert_eq!(a.offset(),foreign.offset());
+        assert!(check_arena_bound_index_ranges(&ir,&arena,7,9,&[pa.clone(),pb.clone()],&[(1,foreign),(2,b)]).is_err());
+        for invalid in [proof(1,u64::from(a.offset()),3),proof(1,u64::from(a.offset()),5),proof(1,u64::from(a.offset())+4,3)] {
+            assert!(check_arena_bound_index_ranges(&ir,&arena,7,9,&[invalid,pb.clone()],&bindings).is_err());
+        }
+        for invalid in [[(1,b),(2,a)],[(1,a),(2,a)],[(1,a),(1,b)],[(1,a),(3,b)]] {
+            assert!(check_arena_bound_index_ranges(&ir,&arena,7,9,&[pa.clone(),pb.clone()],&invalid).is_err());
+        }
+        assert!(check_arena_bound_index_ranges(&ir,&arena,7,9,&[pa.clone(),pb.clone()],&bindings[..1]).is_err());
+        check_arena_bound_index_ranges(&ir,&arena,7,9,&[pb.clone(),pa.clone()],&[(2,b),(1,a)]).unwrap();
+        arena.retire(10).unwrap();
+        for generation in [9,10] {
+            assert!(check_arena_bound_index_ranges(&ir,&arena,7,generation,&[pa.clone(),pb.clone()],&bindings).is_err());
+        }
+    }
+    #[test]
+    fn full_width_extent_end() {
+        let mut arena=ActorArenaRef32::new(7,1,u64::from(u32::MAX)).unwrap();
+        let r=arena.allocate(u32::MAX,1).unwrap();
+        assert_eq!(arena.checked_allocation_span(r,7,1).unwrap(),(1,1u64<<32));
+        let mut ir=fixture();ir.roots.truncate(1);
+        ir.blocks[0].ops=vec![Op::Borrow{loan:1,place:Place::root(1).field(1),kind:LoanKind::Exclusive},Op::EndLoan(1)];
+        let p=IndexRootProof{root:1,layout:ArrayLayout::new(1,u64::from(u32::MAX),1,0,1).unwrap(),ranges:vec![(1,IndexRange{lo:u64::from(u32::MAX)-1,hi:u64::from(u32::MAX)})]};
+        check_arena_bound_index_ranges(&ir,&arena,7,1,&[p],&[(1,r)]).unwrap();
+    }
+    #[test]
+    fn exhaustive_arena_binding_matrix() {
+        let ir=fixture();
+        let mut arena=ActorArenaRef32::new(7,9,1024).unwrap();
+        let a=arena.allocate(16,4).unwrap();let b=arena.allocate(16,4).unwrap();
+        let mut other=ActorArenaRef32::new(7,9,1024).unwrap();
+        let c=other.allocate(16,4).unwrap();let d=other.allocate(16,4).unwrap();
+        let tokens=[a,b,c,d];
+        let mut cases=0;let mut accepted=0;
+        for retired in [false,true] {
+            if retired {arena.retire(10).unwrap();}
+            for actor in [7,8] {for generation in [8,9,10] {
+                for x in 0..4 {for y in 0..4 {
+                    for base in [u64::from(a.offset()),u64::from(b.offset())] {
+                        for count in [3,4,5] {
+                            let ps=[proof(1,base,count),proof(2,u64::from(b.offset()),4)];
+                            let expected=!retired&&actor==7&&generation==9&&x==0&&y==1&&base==u64::from(a.offset())&&count==4;
+                            let result=check_arena_bound_index_ranges(&ir,&arena,actor,generation,&ps,&[(1,tokens[x]),(2,tokens[y])]);
+                            assert_eq!(result.is_ok(),expected);
+                            cases+=1;accepted+=usize::from(expected);
+                        }
+                    }
+                }}
+            }}
+        }
+        assert_eq!((cases,accepted),(1152,1));
+        println!("ARENA_BOUND_INDEX_PASS cases={cases} admitted={accepted}");
     }
 }
