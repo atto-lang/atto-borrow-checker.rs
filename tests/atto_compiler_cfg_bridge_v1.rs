@@ -233,3 +233,63 @@ fn join_requires_loan_active_on_every_incoming_path() {
         );
     }
 }
+
+fn lifecycle_manifest(rows: &[&str]) -> String {
+    format!("{CONTRACT}\nF|main|1|{}\n{}\nEND\n", rows.len(), rows.join("\n"))
+}
+
+#[test]
+fn marker_before_issuer_is_not_authority() {
+    let wire = lifecycle_manifest(&[
+        "P|1|M|1|0|0|0|2|-|-|0|0",
+        "P|2|I|1|0|0|0|3|-|-|0|0",
+        "P|3|E|1|0|0|0|4|-|-|0|0",
+        "P|4|R|0|0|0|0|-|-|-|0|0",
+    ]);
+    assert_eq!(analyze_manifest(&wire).unwrap_err(), BridgeError::Invalid("E_WIRE_MARKER_HAS_NO_LIVE_LOAN"));
+}
+
+#[test]
+fn end_before_issuer_and_duplicate_end_reject() {
+    for rows in [
+        ["P|1|E|1|0|0|0|2|-|-|0|0", "P|2|I|1|0|0|0|3|-|-|0|0", "P|3|E|1|0|0|0|4|-|-|0|0", "P|4|R|0|0|0|0|-|-|-|0|0"],
+        ["P|1|I|1|0|0|0|2|-|-|0|0", "P|2|E|1|0|0|0|3|-|-|0|0", "P|3|E|1|0|0|0|4|-|-|0|0", "P|4|R|0|0|0|0|-|-|-|0|0"],
+    ] {
+        assert_eq!(analyze_manifest(&lifecycle_manifest(&rows)).unwrap_err(), BridgeError::Invalid("E_WIRE_END_HAS_NO_LIVE_LOAN"));
+    }
+}
+
+#[test]
+fn return_rejects_even_unused_unclosed_loan() {
+    let wire = lifecycle_manifest(&[
+        "P|1|I|1|0|0|0|2|-|-|0|0",
+        "P|2|R|0|0|0|0|-|-|-|0|0",
+    ]);
+    assert_eq!(analyze_manifest(&wire).unwrap_err(), BridgeError::Invalid("E_WIRE_RETURN_WITH_UNCLOSED_LOAN"));
+}
+
+#[test]
+fn branch_join_return_rejects_may_active_loan_independent_of_edge_order() {
+    for edges in ["2,3", "3,2"] {
+        let condition = format!("P|1|C|0|0|0|0|{edges}|-|-|0|0");
+        let wire = lifecycle_manifest(&[
+            &condition,
+            "P|2|I|1|0|0|0|4|-|-|0|0",
+            "P|3|V|0|0|0|0|4|-|-|0|0",
+            "P|4|R|0|0|0|0|-|-|-|0|0",
+        ]);
+        assert_eq!(analyze_manifest(&wire).unwrap_err(), BridgeError::Invalid("E_WIRE_RETURN_WITH_UNCLOSED_LOAN"));
+    }
+}
+
+#[test]
+fn branch_local_loan_closed_before_join_is_valid() {
+    let wire = lifecycle_manifest(&[
+        "P|1|C|0|0|0|0|2,3|-|-|0|0",
+        "P|2|I|1|0|0|0|4|-|-|0|0",
+        "P|3|V|0|0|0|0|5|-|-|0|0",
+        "P|4|E|1|0|0|0|5|-|-|0|0",
+        "P|5|R|0|0|0|0|-|-|-|0|0",
+    ]);
+    assert!(analyze_manifest(&wire).is_ok());
+}
