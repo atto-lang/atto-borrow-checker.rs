@@ -1,22 +1,40 @@
 name: Independent compiler loan CFG diagnostic
 on:
   pull_request:
-    paths: ['src/**','tests/**','Cargo.toml','Cargo.lock','.github/workflows/compiler-loan-ssa-diagnostic.yml']
+    paths: ['src/**','tests/**','formal/**','Cargo.toml','Cargo.lock','.github/workflows/compiler-loan-ssa-diagnostic.yml']
 permissions:
   contents: read
 jobs:
   diagnostic:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - run: |
+      - name: Verify immutable source head
+        id: identity
+        run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
           git log -1 --format='%H %T'
+      - name: Install solver for abstract closed-loan obligations
+        run: |
+          if ! command -v z3 >/dev/null; then
+            sudo timeout 120s apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends z3
+          fi
+          z3 --version
+          node --version
+      - name: Execute bounded path oracle and exact solver receipt gate
+        run: |
+          set -euo pipefail
+          node --test formal/closed-loan-path-oracle.test.mjs formal/check-closed-loan-proofs.test.mjs
+          node formal/check-closed-loan-proofs.mjs
+      - name: Run independent Rust verifier tests and build CLI
+        if: always() && steps.identity.outcome == 'success'
+        run: |
+          set -euo pipefail
           cargo test --locked
           cargo build --locked --bin atto-cfg-ssa-check
           git diff --exit-code HEAD --
