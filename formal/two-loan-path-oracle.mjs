@@ -83,3 +83,74 @@ const result = verifyTwoLoanPaths();
 const expected = {"graphs":14,"layouts":8,"programs":1084048,"accepted":53620,"rejected":1030428};
 for (const [key,value] of Object.entries(expected)) if (result[key] !== value) throw Error('inventory drift: '+key);
 console.log(JSON.stringify(result,null,2));
+
+// Three-loan finite collecting-semantics refinement; abstract explicit-overlap only.
+function verifyThreeLoanJoinRefinement(){
+ // A family of concrete path states is represented by a set of 3-bit masks.
+ // This model proves finite abstract transfer for a fixed operation and loan
+ // identity configuration, not cyclic fixed points or the compiler implementation.
+ const ops=["noop","trap","return","issue0","issue1","issue2","end0","end1","end2","use0","use1","use2","read0","read1","read2","write0","write1","write2","via0","via1","via2"];
+ const mutants=["must_for_conflict","may_for_authority","end_all","issue_all","drop_may_at_return"],witnesses={};
+ let families=0,checks=0,accepted=0,rejected=0;
+ const summarize=states=>[states.reduce((a,b)=>a|b,0),states.reduce((a,b)=>a&b,7)];
+ for(let owners=0;owners<27;owners++)for(let modes=0;modes<8;modes++){
+  const owner=[owners%3,Math.floor(owners/3)%3,Math.floor(owners/9)];
+  const exclusive=[0,1,2].map(i=>Boolean(modes&(1<<i)));
+  function concrete(s,op){
+   const t=op.replace(/[012]$/,""),id=Number(op.slice(-1)),bit=1<<id;
+   const live=[0,1,2].filter(i=>s&(1<<i));
+   if(t==="return"||t==="trap")return s===0?s:null;
+   if(t==="issue"){
+    if(live.includes(id)||live.some(i=>owner[i]===owner[id]&&(exclusive[i]||exclusive[id])))return null;
+    return s|bit;
+   }
+   if(["use","end","via"].includes(t)&&!live.includes(id))return null;
+   if(t==="read"&&live.some(i=>owner[i]===id&&exclusive[i]))return null;
+   if(t==="write"&&live.some(i=>owner[i]===id))return null;
+   if(t==="via"&&live.some(i=>i!==id&&owner[i]===owner[id]))return null;
+   return t==="end"?s&~bit:s;
+  }
+  function abstract(m,a,op,mut=""){
+   const t=op.replace(/[012]$/,""),id=Number(op.slice(-1)),bit=1<<id;
+   const conflicting=mut==="must_for_conflict"?a:m,authority=mut==="may_for_authority"?m:a;
+   let conflict=0;
+   for(let i=0;i<3;i++)if(
+    (t==="issue"&&(i===id||(owner[i]===owner[id]&&(exclusive[i]||exclusive[id]))))||
+    (t==="read"&&owner[i]===id&&exclusive[i])||
+    (t==="write"&&owner[i]===id)||
+    (t==="via"&&i!==id&&owner[i]===owner[id]))conflict|=1<<i;
+   if(t==="return"||t==="trap"){
+    if((mut==="drop_may_at_return"&&t==="return"?a:m)!==0)return null;
+   }
+   if(conflicting&conflict)return null;
+   if(["use","end","via"].includes(t)&&!(authority&bit))return null;
+   if(t==="issue")return mut==="issue_all"?[7,7]:[m|bit,a|bit];
+   if(t==="end")return mut==="end_all"?[0,0]:[m&~bit,a&~bit];
+   return [m,a];
+  }
+  for(let family=1;family<256;family++){
+   const states=Array.from({length:8},(_,i)=>i).filter(i=>family&(1<<i));
+   // Exclude impossible concrete states with conflicting simultaneously live loans.
+   if(states.some(s=>[0,1,2].some(i=>[0,1,2].some(j=>i<j&&(s&(1<<i))&&(s&(1<<j))&&owner[i]===owner[j]&&(exclusive[i]||exclusive[j])))))continue;
+   families++;const [m,a]=summarize(states);
+   for(const op of ops){
+    checks++;const outputs=states.map(s=>concrete(s,op));
+    const expected=outputs.includes(null)?null:summarize(outputs);
+    const actual=abstract(m,a,op);
+    const same=(x,y)=>x===null?y===null:y!==null&&x[0]===y[0]&&x[1]===y[1];
+    if(!same(expected,actual))throw Error("refinement disagreement "+JSON.stringify({owner,exclusive,states,op,expected,actual}));
+    if(expected===null)rejected++;else accepted++;
+    for(const mut of mutants)if(!witnesses[mut]){
+     const changed=abstract(m,a,op,mut);
+     if(!same(expected,changed))witnesses[mut]={owner,exclusive,states,op,expected,changed};
+    }
+   }
+  }
+ }
+ if(Object.keys(witnesses).length!==mutants.length)throw Error("missing negative control");
+ return {configurations:216,families,checks,accepted,rejected,witnesses};
+}
+const threeLoan = verifyThreeLoanJoinRefinement();
+const expectedThreeLoan = {"configurations":216,"families":29448,"checks":618408,"accepted":130680,"rejected":487728};
+for(const [key,value] of Object.entries(expectedThreeLoan)) if(threeLoan[key] !== value) throw Error('three-loan inventory drift: '+key);
+console.log(JSON.stringify(threeLoan,null,2));
