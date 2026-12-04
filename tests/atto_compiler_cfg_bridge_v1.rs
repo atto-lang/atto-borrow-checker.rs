@@ -211,8 +211,16 @@ P|3|V|0|0|0|0|2|-|-|0|0\nEND\n"
 }
 
 fn joined_loan(end_left: bool, write: bool) -> String {
-    let left = if end_left { "P|3|E|1|0|0|0|5|-|-|0|0" } else { "P|3|V|0|0|0|0|5|-|-|0|0" };
-    let join = if write { "P|5|S|0|0|0|1|6|-|-|0|0" } else { "P|5|V|0|0|0|0|6|1:0|-|0|0" };
+    let left = if end_left {
+        "P|3|E|1|0|0|0|5|-|-|0|0"
+    } else {
+        "P|3|V|0|0|0|0|5|-|-|0|0"
+    };
+    let join = if write {
+        "P|5|S|0|0|0|1|6|-|-|0|0"
+    } else {
+        "P|5|V|0|0|0|0|6|1:0|-|0|0"
+    };
     let exclusive = u8::from(write);
     format!("{CONTRACT}\nF|main|1|7\nP|1|I|1|0|{exclusive}|0|2|-|-|0|0\nP|2|C|0|0|0|0|3,4|-|-|0|0\n{left}\nP|4|V|0|0|0|0|5|-|-|0|0\n{join}\nP|6|E|1|0|0|0|7|-|-|0|0\nP|7|R|0|0|0|0|-|-|-|0|0\nEND\n")
 }
@@ -235,7 +243,11 @@ fn join_requires_loan_active_on_every_incoming_path() {
 }
 
 fn lifecycle_manifest(rows: &[&str]) -> String {
-    format!("{CONTRACT}\nF|main|1|{}\n{}\nEND\n", rows.len(), rows.join("\n"))
+    format!(
+        "{CONTRACT}\nF|main|1|{}\n{}\nEND\n",
+        rows.len(),
+        rows.join("\n")
+    )
 }
 
 #[test]
@@ -246,26 +258,42 @@ fn marker_before_issuer_is_not_authority() {
         "P|3|E|1|0|0|0|4|-|-|0|0",
         "P|4|R|0|0|0|0|-|-|-|0|0",
     ]);
-    assert_eq!(analyze_manifest(&wire).unwrap_err(), BridgeError::Invalid("E_WIRE_MARKER_HAS_NO_LIVE_LOAN"));
+    assert_eq!(
+        analyze_manifest(&wire).unwrap_err(),
+        BridgeError::Invalid("E_WIRE_MARKER_HAS_NO_LIVE_LOAN")
+    );
 }
 
 #[test]
 fn end_before_issuer_and_duplicate_end_reject() {
     for rows in [
-        ["P|1|E|1|0|0|0|2|-|-|0|0", "P|2|I|1|0|0|0|3|-|-|0|0", "P|3|E|1|0|0|0|4|-|-|0|0", "P|4|R|0|0|0|0|-|-|-|0|0"],
-        ["P|1|I|1|0|0|0|2|-|-|0|0", "P|2|E|1|0|0|0|3|-|-|0|0", "P|3|E|1|0|0|0|4|-|-|0|0", "P|4|R|0|0|0|0|-|-|-|0|0"],
+        [
+            "P|1|E|1|0|0|0|2|-|-|0|0",
+            "P|2|I|1|0|0|0|3|-|-|0|0",
+            "P|3|E|1|0|0|0|4|-|-|0|0",
+            "P|4|R|0|0|0|0|-|-|-|0|0",
+        ],
+        [
+            "P|1|I|1|0|0|0|2|-|-|0|0",
+            "P|2|E|1|0|0|0|3|-|-|0|0",
+            "P|3|E|1|0|0|0|4|-|-|0|0",
+            "P|4|R|0|0|0|0|-|-|-|0|0",
+        ],
     ] {
-        assert_eq!(analyze_manifest(&lifecycle_manifest(&rows)).unwrap_err(), BridgeError::Invalid("E_WIRE_END_HAS_NO_LIVE_LOAN"));
+        assert_eq!(
+            analyze_manifest(&lifecycle_manifest(&rows)).unwrap_err(),
+            BridgeError::Invalid("E_WIRE_END_HAS_NO_LIVE_LOAN")
+        );
     }
 }
 
 #[test]
 fn return_rejects_even_unused_unclosed_loan() {
-    let wire = lifecycle_manifest(&[
-        "P|1|I|1|0|0|0|2|-|-|0|0",
-        "P|2|R|0|0|0|0|-|-|-|0|0",
-    ]);
-    assert_eq!(analyze_manifest(&wire).unwrap_err(), BridgeError::Invalid("E_WIRE_RETURN_WITH_UNCLOSED_LOAN"));
+    let wire = lifecycle_manifest(&["P|1|I|1|0|0|0|2|-|-|0|0", "P|2|R|0|0|0|0|-|-|-|0|0"]);
+    assert_eq!(
+        analyze_manifest(&wire).unwrap_err(),
+        BridgeError::Invalid("E_WIRE_RETURN_WITH_UNCLOSED_LOAN")
+    );
 }
 
 #[test]
@@ -278,7 +306,10 @@ fn branch_join_return_rejects_may_active_loan_independent_of_edge_order() {
             "P|3|V|0|0|0|0|4|-|-|0|0",
             "P|4|R|0|0|0|0|-|-|-|0|0",
         ]);
-        assert_eq!(analyze_manifest(&wire).unwrap_err(), BridgeError::Invalid("E_WIRE_RETURN_WITH_UNCLOSED_LOAN"));
+        assert_eq!(
+            analyze_manifest(&wire).unwrap_err(),
+            BridgeError::Invalid("E_WIRE_RETURN_WITH_UNCLOSED_LOAN")
+        );
     }
 }
 
@@ -314,9 +345,18 @@ fn unused_explicit_exclusive_loan_still_conflicts() {
 fn explicit_loan_protects_owner_even_without_future_value_use() {
     for (operation, expected) in [
         ("P|2|V|0|0|0|0|3|-|0|0|0", "E_WIRE_EXPLICIT_LOAN_OWNER_READ"),
-        ("P|2|S|0|0|0|0|3|-|-|0|0", "E_WIRE_EXPLICIT_LOAN_OWNER_WRITE"),
-        ("P|2|V|0|0|0|0|3|-|-|1|0", "E_WIRE_UNPROVEN_EXCEPTION_OR_CONDITIONAL"),
-        ("P|2|V|0|0|0|0|3|-|-|0|1", "E_WIRE_UNPROVEN_EXCEPTION_OR_CONDITIONAL"),
+        (
+            "P|2|S|0|0|0|0|3|-|-|0|0",
+            "E_WIRE_EXPLICIT_LOAN_OWNER_WRITE",
+        ),
+        (
+            "P|2|V|0|0|0|0|3|-|-|1|0",
+            "E_WIRE_UNPROVEN_EXCEPTION_OR_CONDITIONAL",
+        ),
+        (
+            "P|2|V|0|0|0|0|3|-|-|0|1",
+            "E_WIRE_UNPROVEN_EXCEPTION_OR_CONDITIONAL",
+        ),
     ] {
         let wire = lifecycle_manifest(&[
             "P|1|I|1|0|1|0|2|-|-|0|0",
@@ -324,7 +364,10 @@ fn explicit_loan_protects_owner_even_without_future_value_use() {
             "P|3|E|1|0|0|0|4|-|-|0|0",
             "P|4|R|0|0|0|0|-|-|-|0|0",
         ]);
-        assert_eq!(analyze_manifest(&wire).unwrap_err(), BridgeError::Invalid(expected));
+        assert_eq!(
+            analyze_manifest(&wire).unwrap_err(),
+            BridgeError::Invalid(expected)
+        );
     }
 }
 

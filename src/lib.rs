@@ -21,6 +21,7 @@ pub mod actor_source_mir_v0;
 pub mod actor_stack_arena_v1;
 pub mod actor_state_guard_v1;
 pub mod actor_state_runtime_v1;
+pub mod atto_compiler_cfg_bridge_v1;
 pub mod checked_handle_cfg;
 pub mod checked_handle_v1;
 /// Checked layout geometry only; does not authorize dynamic index loans.
@@ -31,7 +32,6 @@ pub mod lifetime_v1;
 pub mod mir_lifetime_census_v1;
 pub mod polonius_facts_v1;
 pub mod polonius_ssa_v1;
-pub mod atto_compiler_cfg_bridge_v1;
 /// Real host-side Arc/Weak, immutable graph, and Pin<Box<T>> safety model.
 /// Native guest admission still requires independently verified compiler IR.
 pub mod runtime_capabilities_v1;
