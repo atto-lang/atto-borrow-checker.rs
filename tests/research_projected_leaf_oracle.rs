@@ -4,23 +4,37 @@ use atto_borrow_checker::cyclic_v1::{check, Block, Code, LoanKind, Op, Place, Pr
 
 #[test]
 fn projected_product_loans_match_concrete_leaf_sets() {
-    let paths: &[&[u32]] = &[&[], &[1], &[2], &[1,1], &[1,2], &[2,1], &[2,2]];
-    let leaves = [[1,1],[1,2],[2,1],[2,2]];
-    let place = |path: &[u32]| path.iter().fold(Place::root(1), |p,&f| p.field(f));
+    let paths: &[&[u32]] = &[&[], &[1], &[2], &[1, 1], &[1, 2], &[2, 1], &[2, 2]];
+    let leaves = [[1, 1], [1, 2], [2, 1], [2, 2]];
+    let place = |path: &[u32]| path.iter().fold(Place::root(1), |p, &f| p.field(f));
     let mut accepted = 0;
     let mut rejected = 0;
     for &a in paths {
         for &b in paths {
-            let conflicts = leaves.iter().any(|leaf| leaf.starts_with(a) && leaf.starts_with(b));
+            let conflicts = leaves
+                .iter()
+                .any(|leaf| leaf.starts_with(a) && leaf.starts_with(b));
             let ir = Program {
-                roots: vec![Root { id: 1, is_copy: false, is_transferable: true }],
+                roots: vec![Root {
+                    id: 1,
+                    is_copy: false,
+                    is_transferable: true,
+                }],
                 entry: 0,
-                blocks: vec![Block { id: 0, successors: vec![], ops: vec![
-                    Op::Borrow { loan: 10, place: place(a), kind: LoanKind::Shared },
-                    Op::Write(place(b)),
-                    Op::ReadThrough(10),
-                    Op::EndLoan(10),
-                ] }],
+                blocks: vec![Block {
+                    id: 0,
+                    successors: vec![],
+                    ops: vec![
+                        Op::Borrow {
+                            loan: 10,
+                            place: place(a),
+                            kind: LoanKind::Shared,
+                        },
+                        Op::Write(place(b)),
+                        Op::ReadThrough(10),
+                        Op::EndLoan(10),
+                    ],
+                }],
             };
             let result = check(&ir);
             if conflicts {
