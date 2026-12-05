@@ -114,3 +114,72 @@ function pairedLoanFlow(){
   return {cases,ambiguous,mayAsAuthority,mustAsConflict,scope:"bounded paired MAY/MUST collecting equality; host model only"};
 }
 console.log(JSON.stringify(pairedLoanFlow(), null, 2));
+
+// Edge-local transitions and multiple entry seeds; finite lattice work bound.
+function edgeLoanRefinement(){
+  // Restricted one-loan edge-sensitive CFG: two nodes, all directed edges
+  // independently absent/identity/kill/gen, arbitrary concrete entry seeds.
+  const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+  const bottom=0,zero=1,one=2,both=3;
+  // Abstract interval encoded as subset of possible boolean loan values.
+  const rank=x=>x===bottom?0:x===both?2:1;
+  const transf=(x,t)=>x===bottom?bottom:t===1?x:t===2?zero:one;
+  function solve(edges,nodes,seeds,reverse=false,mutant="none"){
+    const incoming=seeds.slice(),outgoing=[bottom,bottom],queue=[],queued=new Set();
+    let updates=0,visits=0;
+    function enqueue(n){if(!queued.has(n)){queued.add(n);queue.push(n)}}
+    const order=reverse?[1,0]:[0,1];
+    for(const n of order)if(incoming[n]){updates++;enqueue(n)}
+    while(queue.length){
+      const n=reverse?queue.pop():queue.shift();queued.delete(n);visits++;
+      const out=transf(incoming[n],nodes[n]);
+      if(out===outgoing[n])continue;
+      outgoing[n]=out;
+      for(const j of order){
+        const edge=edges[2*n+j];if(!edge)continue;
+        const value=mutant==="ignore_edge"?out:transf(out,edge);
+        const old=incoming[j],next=old|value;
+        if(next!==old){
+          check(rank(next)>rank(old),"strict rank increase");
+          incoming[j]=next;updates++;enqueue(j);
+        }
+      }
+      check(updates<=4&&visits<=4,"finite lattice work bound");
+    }
+    return {incoming,outgoing,updates,visits};
+  }
+  // Concrete reachability explores individual (node, loan value) states.
+  function collect(edges,nodes,seeds){
+    const seen=new Set(),todo=[],incoming=[0,0],outgoing=[0,0];
+    for(let n=0;n<2;n++)for(let v=0;v<2;v++)if(seeds[n]&(1<<v))todo.push([n,v]);
+    const action=(v,t)=>t===2?0:t===3?1:v;
+    for(let i=0;i<todo.length;i++){
+      const [n,v]=todo[i],key=2*n+v;if(seen.has(key))continue;seen.add(key);
+      incoming[n]|=1<<v;
+      const out=action(v,nodes[n]);outgoing[n]|=1<<out;
+      for(let j=0;j<2;j++){
+        const edge=edges[2*n+j];if(edge)todo.push([j,action(out,edge)]);
+      }
+    }
+    return {incoming,outgoing};
+  }
+  const same=(a,b)=>a.incoming.every((x,i)=>x===b.incoming[i])&&a.outgoing.every((x,i)=>x===b.outgoing[i]);
+  let cases=0,worklistOrders=0,maxVisits=0,mixed=0,witness=null;
+  for(let code=0;code<256;code++){
+    const edges=[0,1,2,3].map(i=>(code>>(2*i))&3);
+    for(let a=1;a<=3;a++)for(let b=1;b<=3;b++)for(let x=0;x<4;x++)for(let y=0;y<4;y++){
+      const nodes=[a,b],seeds=[x,y],expected=collect(edges,nodes,seeds);
+      for(const reverse of [false,true]){
+        const got=solve(edges,nodes,seeds,reverse);
+        check(same(got,expected),"edge transfer collecting mismatch");
+        maxVisits=Math.max(maxVisits,got.visits);worklistOrders++;
+      }
+      if(expected.incoming.includes(both))mixed++;
+      if(!witness&&!same(solve(edges,nodes,seeds,false,"ignore_edge"),expected))witness={edges,nodes,seeds,expected};
+      cases++;
+    }
+  }
+  check(cases===36864&&worklistOrders===73728&&maxVisits<=4&&mixed>0&&witness,"coverage");
+  return {cases,worklistOrders,maxVisits,mixed,witness,scope:"two-node one-loan finite edge kill/gen and arbitrary entry seeds; not compiler proof"};
+}
+console.log(JSON.stringify(edgeLoanRefinement(), null, 2));
