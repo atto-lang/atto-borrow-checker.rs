@@ -6,10 +6,21 @@ fn program(first: BorrowKind, second: BorrowKind, probe: Option<Op>) -> Program 
     let mut operations = vec![
         Op::Init {
             owner: 1,
-            traits: Traits { is_copy: false, is_send: true },
+            traits: Traits {
+                is_copy: false,
+                is_send: true,
+            },
         },
-        Op::Borrow { owner: 1, loan: 10, kind: first },
-        Op::Borrow { owner: 1, loan: 20, kind: second },
+        Op::Borrow {
+            owner: 1,
+            loan: 10,
+            kind: first,
+        },
+        Op::Borrow {
+            owner: 1,
+            loan: 20,
+            kind: second,
+        },
         Op::ReadThrough { owner: 1, loan: 10 },
         Op::ReadThrough { owner: 1, loan: 20 },
     ];
@@ -23,7 +34,14 @@ fn program(first: BorrowKind, second: BorrowKind, probe: Option<Op>) -> Program 
         Op::Drop { owner: 1 },
         Op::Return,
     ]);
-    Program { entry: 0, blocks: vec![Block { id: 0, operations, successors: vec![] }] }
+    Program {
+        entry: 0,
+        blocks: vec![Block {
+            id: 0,
+            operations,
+            successors: vec![],
+        }],
+    }
 }
 
 #[test]
@@ -50,7 +68,12 @@ fn retained_shared_loans_block_external_mutation_and_transfer() {
         assert!(verify(&program).is_err());
     }
     // Read-only aliasing is permitted; the unmutated sequence proves nonvacuity.
-    assert!(verify(&program(BorrowKind::Shared, BorrowKind::Shared, Some(Op::Read { owner: 1 }))).is_ok());
+    assert!(verify(&program(
+        BorrowKind::Shared,
+        BorrowKind::Shared,
+        Some(Op::Read { owner: 1 })
+    ))
+    .is_ok());
 }
 
 #[test]
@@ -60,8 +83,18 @@ fn exclusive_loan_can_write_through_but_not_use_owner_alias() {
         blocks: vec![Block {
             id: 0,
             operations: vec![
-                Op::Init { owner: 1, traits: Traits { is_copy: false, is_send: true } },
-                Op::Borrow { owner: 1, loan: 10, kind: BorrowKind::Mutable },
+                Op::Init {
+                    owner: 1,
+                    traits: Traits {
+                        is_copy: false,
+                        is_send: true,
+                    },
+                },
+                Op::Borrow {
+                    owner: 1,
+                    loan: 10,
+                    kind: BorrowKind::Mutable,
+                },
                 probe,
                 Op::EndBorrow { loan: 10 },
                 Op::Write { owner: 1 },
