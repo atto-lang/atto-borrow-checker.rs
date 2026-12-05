@@ -96,8 +96,13 @@ atto-borrow-conform cross-check java-report.jsonl
 | `NON_OWNERSHIP_REJECT` | backend rejected for syntax/type reasons | no; not evidence |
 | `NOT_EXPORTED` | no MIR exported | no, unless `--require-mir` |
 
-When the local and canonical results disagree, **fail closed** (hybrid design
-safety rule). A strict compiler build blocks codegen on any failing class.
+The table describes the default diagnostic comparison. A release check over a
+declared ownership profile uses `cross-check --source-inventory inventory.json`
+to require `AGREE` for every function and bind the report to an independently
+defined set of source and function identities. This detects missing reports and
+stale linked source digests even when the entry file stays unchanged. Release CI
+also authenticates the compiler build, the complete build inputs, and the MIR
+lowering. See the [L3 wire format](WIRE_FORMAT_V1.md#source-and-function-inventory).
 
 ## Diagnostic registry
 
