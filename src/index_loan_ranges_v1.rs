@@ -87,11 +87,93 @@ impl ArrayLayout {
         self.validate(b)?;
         Ok(a.hi <= b.lo || b.hi <= a.lo)
     }
+    /// Geometry only: both fields must have a common proven live allocation,
+    /// origin, stride, nominal layout and index coverage. No loan authority.
+    pub fn field_ranges_disjoint(
+        &self,
+        a: IndexRange,
+        other_offset: u64,
+        other_width: u64,
+        b: IndexRange,
+    ) -> Result<bool, RangeError> {
+        self.validate(a)?;
+        self.validate(b)?;
+        let other_end = other_offset
+            .checked_add(other_width)
+            .filter(|end| other_width != 0 && *end <= self.stride)
+            .ok_or(RangeError::InvalidLayout)?;
+        Ok(a.hi <= b.lo || b.hi <= a.lo
+            || self.field_offset + self.field_width <= other_offset
+            || other_end <= self.field_offset)
+    }
+
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exhaustive_field_lane_separation() {
+        use std::collections::BTreeSet;
+        let mut cases = 0u64;
+        let mut separated = 0u64;
+        for count in 1..=4 {
+            for stride in 1..=5 {
+                for offset in 0..stride {
+                    for width in 1..=stride-offset {
+                        let layout = ArrayLayout::new(3, count, stride, offset, width).unwrap();
+                        for other_offset in 0..stride {
+                            for other_width in 1..=stride-other_offset {
+                                for lo in 0..count {
+                                    for hi in lo+1..=count {
+                                        for other_lo in 0..count {
+                                            for other_hi in other_lo+1..=count {
+                                                let a = IndexRange { lo, hi };
+                                                let b = IndexRange { lo: other_lo, hi: other_hi };
+                                                let bytes = |r: IndexRange, o: u64, w: u64| -> BTreeSet<u64> {
+                                                    (r.lo..r.hi).flat_map(|i| {
+                                                        let start = 3 + i*stride + o;
+                                                        start..start+w
+                                                    }).collect()
+                                                };
+                                                let expected = bytes(a, offset, width)
+                                                    .is_disjoint(&bytes(b, other_offset, other_width));
+                                                let actual = layout.field_ranges_disjoint(a, other_offset, other_width, b).unwrap();
+                                                assert_eq!(actual, expected);
+                                                cases += 1;
+                                                separated += u64::from(actual);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!((cases, separated), (54166, 27230));
+    }
+
+    #[test]
+    fn field_lane_rejects_invalid_geometry_before_separation() {
+        let l = ArrayLayout::new(0, 2, 4, 0, 2).unwrap();
+        let a = IndexRange { lo: 0, hi: 1 };
+        let b = IndexRange { lo: 1, hi: 2 };
+        for (offset, width) in [(0, 0), (4, 1), (u64::MAX, 2), (0, 5)] {
+            assert_eq!(l.field_ranges_disjoint(a, offset, width, b), Err(RangeError::InvalidLayout));
+        }
+        for bad in [IndexRange { lo: 1, hi: 1 }, IndexRange { lo: 0, hi: 3 }] {
+            assert_eq!(l.field_ranges_disjoint(a, 2, 2, bad), Err(RangeError::InvalidIndexRange));
+            assert_eq!(l.field_ranges_disjoint(bad, 2, 2, b), Err(RangeError::InvalidIndexRange));
+        }
+        let full = IndexRange { lo: 0, hi: 2 };
+        assert_eq!(l.field_ranges_disjoint(full, 2, 2, full), Ok(true));
+        assert_eq!(l.field_ranges_disjoint(full, 1, 2, full), Ok(false));
+        let last = ArrayLayout::new(CAP-4, 1, 4, 0, 2).unwrap();
+        assert_eq!(last.field_ranges_disjoint(a, 2, 2, a), Ok(true));
+    }
+
 
     #[test]
     fn exhaustive_concrete_byte_footprints() {
