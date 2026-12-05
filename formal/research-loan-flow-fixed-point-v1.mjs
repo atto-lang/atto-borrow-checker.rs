@@ -53,3 +53,64 @@ function loanFlow(){
  return {graphs,cases,algebra,unreachable,loop,mutations,scope:"3-node CFG, 2 independent loan bits, fixed kill/gen masks, empty entry; collecting semantics equality only"};
 }
 console.log(JSON.stringify(loanFlow(), null, 2));
+
+// Independent paired MAY/MUST collecting check; MAY is for conflicts, MUST for authority.
+function pairedLoanFlow(){
+  // A restricted two-loan, three-node CFG. Fixed, authenticated kill/gen masks;
+  // no claim about inferred origins, source completeness, or compiler admission.
+  const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+  const masks=[];
+  for(let k=0;k<4;k++)for(let g=0;g<4;g++)if(!(k&g))masks.push({k,g});
+  const f=(x,t)=>(x&~t.k)|t.g;
+  function solve(succ,ts){
+    const may=[0,-1,-1],must=[0,-1,-1],outMay=[-1,-1,-1],outMust=[-1,-1,-1];
+    const queue=[0],queued=new Set(queue);
+    for(let i=0;i<queue.length;i++){
+      check(i<100,"work bound");const n=queue[i];queued.delete(n);
+      const a=f(may[n],ts[n]),b=f(must[n],ts[n]);
+      if(a===outMay[n]&&b===outMust[n])continue;
+      outMay[n]=a;outMust[n]=b;
+      for(const j of succ[n]){
+        const x=may[j]<0?a:may[j]|a,y=must[j]<0?b:must[j]&b;
+        if(x!==may[j]||y!==must[j]){
+          may[j]=x;must[j]=y;
+          if(!queued.has(j)){queued.add(j);queue.push(j);}
+        }
+      }
+    }
+    return [may,must,outMay,outMust];
+  }
+  function collect(succ,ts){
+    const incoming=[[],[],[]],outgoing=[[],[],[]],queue=[[0,0]],seen=new Set();
+    for(let i=0;i<queue.length;i++){
+      const [n,x]=queue[i],key=4*n+x;if(seen.has(key))continue;seen.add(key);
+      incoming[n].push(x);
+      let y=0;for(const bit of [1,2])if((ts[n].g&bit)||((x&bit)&&!(ts[n].k&bit)))y+=bit;
+      outgoing[n].push(y);for(const j of succ[n])queue.push([j,y]);
+    }
+    const fold=(lists,meet)=>lists.map(xs=>xs.length?xs.reduce((a,b)=>meet?a&b:a|b):-1);
+    return [fold(incoming,false),fold(incoming,true),fold(outgoing,false),fold(outgoing,true)];
+  }
+  let cases=0,ambiguous=0,mayAsAuthority=null,mustAsConflict=null;
+  for(let graph=0;graph<512;graph++){
+    const succ=[0,1,2].map(i=>[0,1,2].filter(j=>graph&(1<<(3*i+j))));
+    for(const a of masks)for(const b of masks)for(const c of masks){
+      const ts=[a,b,c],got=solve(succ,ts),expected=collect(succ,ts);
+      for(let i=0;i<4;i++)for(let j=0;j<3;j++)check(got[i][j]===expected[i][j],"paired collecting semantics mismatch");
+      for(let p=0;p<3;p++)if(got[0][p]>=0){
+        check((got[0][p]&got[1][p])===got[1][p],"must not subset of may");
+        for(const bit of [1,2])if((got[0][p]&bit)&&!(got[1][p]&bit)){
+          ambiguous++;
+          // A may-live reference must not authorize a dereference on all paths.
+          if(!mayAsAuthority)mayAsAuthority={graph,ts,p,bit,may:got[0][p],must:got[1][p]};
+          // A must-live conflict check alone misses a possible conflicting loan.
+          if(!mustAsConflict)mustAsConflict={graph,ts,p,bit,may:got[0][p],must:got[1][p]};
+        }
+      }
+      cases++;
+    }
+  }
+  check(cases===373248&&ambiguous>0&&mayAsAuthority&&mustAsConflict,"coverage");
+  return {cases,ambiguous,mayAsAuthority,mustAsConflict,scope:"bounded paired MAY/MUST collecting equality; host model only"};
+}
+console.log(JSON.stringify(pairedLoanFlow(), null, 2));
