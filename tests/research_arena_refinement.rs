@@ -10,8 +10,7 @@ fn small_allocation_extents_match_independent_address_arithmetic() {
                 let mut arena = ActorArenaRef32::new(7, 1, capacity).unwrap();
                 // Enumerate feasible starts independently of the bump algorithm.
                 let start = (1..=capacity).find(|&offset| {
-                    offset % u64::from(alignment) == 0
-                        && offset + u64::from(size) - 1 <= capacity
+                    offset % u64::from(alignment) == 0 && offset + u64::from(size) - 1 <= capacity
                 });
                 let reference = match start {
                     None => {
@@ -63,13 +62,20 @@ fn old_reference_never_reenters_a_restarted_generation() {
         let mut fresh = ActorArenaRef32::new(7, generation, 64).unwrap();
         let current = fresh.allocate(8, 8).unwrap();
         assert_eq!(current.offset(), stale.offset());
-        assert_eq!(fresh.checked_offset(stale, 7, generation, 0, 1, 1),
-                   Err(Ref32Error::StaleGeneration));
+        assert_eq!(
+            fresh.checked_offset(stale, 7, generation, 0, 1, 1),
+            Err(Ref32Error::StaleGeneration)
+        );
         assert_eq!(fresh.checked_offset(current, 7, generation, 0, 1, 1), Ok(8));
         fresh.retire(generation + 1).unwrap();
-        assert_eq!(fresh.checked_offset(current, 7, generation, 0, 1, 1),
-                   Err(Ref32Error::Retired));
+        assert_eq!(
+            fresh.checked_offset(current, 7, generation, 0, 1, 1),
+            Err(Ref32Error::Retired)
+        );
     }
     old.retire(2).unwrap();
-    assert_eq!(old.checked_offset(stale, 7, 1, 0, 1, 1), Err(Ref32Error::Retired));
+    assert_eq!(
+        old.checked_offset(stale, 7, 1, 0, 1, 1),
+        Err(Ref32Error::Retired)
+    );
 }
