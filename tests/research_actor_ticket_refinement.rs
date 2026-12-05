@@ -33,8 +33,13 @@ fn reference(history: &[u8]) -> Option<Vec<u32>> {
         return None;
     }
     // Independent reverse acquisition order for remaining sender owners.
-    Some((0..2).rev().filter(|&i| owners[i] == Location::Sender)
-        .map(|i| i as u32 + 1).collect())
+    Some(
+        (0..2)
+            .rev()
+            .filter(|&i| owners[i] == Location::Sender)
+            .map(|i| i as u32 + 1)
+            .collect(),
+    )
 }
 
 fn program(history: &[u8]) -> Program {
@@ -42,21 +47,40 @@ fn program(history: &[u8]) -> Program {
     for owner in 1..=2 {
         operations.push(Op::Init {
             owner,
-            traits: Traits { is_copy: false, is_send: true },
+            traits: Traits {
+                is_copy: false,
+                is_send: true,
+            },
         });
-        operations.push(Op::ActorSendPrepare { owner, ticket: owner + 10 });
+        operations.push(Op::ActorSendPrepare {
+            owner,
+            ticket: owner + 10,
+        });
     }
     for &event in history {
         operations.push(match event {
-            0 | 2 => Op::ActorSendCommit { ticket: u32::from(event / 2) + 11 },
-            1 | 3 => Op::ActorSendAbort { ticket: u32::from(event / 2) + 11 },
-            4 | 5 => Op::Read { owner: u32::from(event - 4) + 1 },
+            0 | 2 => Op::ActorSendCommit {
+                ticket: u32::from(event / 2) + 11,
+            },
+            1 | 3 => Op::ActorSendAbort {
+                ticket: u32::from(event / 2) + 11,
+            },
+            4 | 5 => Op::Read {
+                owner: u32::from(event - 4) + 1,
+            },
             6 => Op::Suspend,
             _ => unreachable!(),
         });
     }
     operations.push(Op::Return);
-    Program { entry: 0, blocks: vec![Block { id: 0, operations, successors: vec![] }] }
+    Program {
+        entry: 0,
+        blocks: vec![Block {
+            id: 0,
+            operations,
+            successors: vec![],
+        }],
+    }
 }
 
 #[test]
