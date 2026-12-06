@@ -579,3 +579,27 @@ fn duplicate_cfg_successors_are_rejected() {
         "E_CAP_MIR_DUPLICATE_SUCCESSOR"
     );
 }
+
+#[test]
+fn view_effect_tracks_real_actor_or_domain_crossing() {
+    let local = Op::View {
+        from: 1,
+        into: 2,
+        capability: Capability::Box,
+        actor: 10,
+        domain: 100,
+        into_actor: 10,
+        into_domain: 100,
+    };
+    let remote = Op::View {
+        into_actor: 20,
+        into_domain: 200,
+        ..match local.clone() {
+            Op::View { from, into, capability, actor, domain, .. } =>
+                Op::View { from, into, capability, actor, domain, into_actor: 20, into_domain: 200 },
+            _ => unreachable!(),
+        }
+    };
+    assert_eq!(cap::expected_effect(&local), Effect::Ownership);
+    assert_eq!(cap::expected_effect(&remote), Effect::ActorBoundary);
+}

@@ -13,7 +13,7 @@ The reference capability MIR module defines six typed-MIR states:
 - Trn: unique mutable transition owner; can freeze to Val.
 - Tag: identity-only view; may cross actor/domain boundaries but cannot dereference.
 
-The checker validates instruction inventory, effect categories, unique handle identities, actor/domain checks, acyclic CFG structure and exact state equality at joins. It rejects cycles and divergent capability joins rather than guessing.
+The checker validates instruction inventory, effect categories, unique handle identities, actor/domain checks, acyclic CFG structure and exact state equality at joins. Local views are ownership effects; views crossing an actor or memory-domain boundary are actor-boundary effects. It rejects cycles and divergent capability joins rather than guessing.
 
 ## Boundaries
 

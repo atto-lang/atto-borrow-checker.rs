@@ -166,7 +166,12 @@ struct State {
 
 pub fn expected_effect(op: &Op) -> Effect {
     match op {
-        Op::TransferIso { .. } | Op::ShareVal { .. } | Op::View { .. } => Effect::ActorBoundary,
+        Op::TransferIso { .. } | Op::ShareVal { .. } => Effect::ActorBoundary,
+        Op::View { actor, domain, into_actor, into_domain, .. }
+            if actor != into_actor || domain != into_domain =>
+        {
+            Effect::ActorBoundary
+        }
         Op::Return => Effect::Control,
         _ => Effect::Ownership,
     }
