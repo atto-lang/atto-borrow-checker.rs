@@ -86,7 +86,7 @@ fn tag_allows_identity_only_and_can_cross_actor_boundary() {
         init(1, Capability::Ref, 10, 100),
         Op::View { from: 1, into: 2, capability: Capability::Tag, actor: 10, domain: 100, into_actor: 20, into_domain: 200 },
         Op::Identity { left: 2, right: 2, actor: 20, domain: 200 },
-        Op::EndView { value: 2, actor: 10, domain: 100 }, Op::Return,
+        Op::EndView { value: 2, actor: 20, domain: 200 }, Op::Return,
     ])).is_ok());
     assert_eq!(code(vec![
         init(1, Capability::Ref, 10, 100),
@@ -100,12 +100,12 @@ fn box_view_blocks_freeze_and_cannot_itself_be_frozen() {
     assert_eq!(code(vec![
         init(1, Capability::Ref, 10, 100),
         Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100, into_actor: 10, into_domain: 100 },
-        Op::Freeze { from: 1, into: 3 }, Op::Return,
+        Op::Freeze { from: 1, into: 3, actor: 10, domain: 100 }, Op::Return,
     ]), "E_CAP_BOX_VIEW_ACTIVE");
     assert_eq!(code(vec![
         init(1, Capability::Iso, 10, 100),
         Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100, into_actor: 10, into_domain: 100 },
-        Op::Freeze { from: 2, into: 3 }, Op::Return,
+        Op::Freeze { from: 2, into: 3, actor: 10, domain: 100 }, Op::Return,
     ]), "E_CAP_FREEZE_REQUIRES_ISO_OR_TRN");
 }
 
