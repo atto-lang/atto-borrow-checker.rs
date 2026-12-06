@@ -1,6 +1,6 @@
 //! Concrete canonical V0 API regression; finite straight-line CFG only.
 //! These checks do not certify any compiler's lowering or executable guest.
-use atto_borrow_checker::{Block, BorrowKind, Op, Program, Traits, verify};
+use atto_borrow_checker::{verify, Block, BorrowKind, Op, Program, Traits};
 
 fn check(mut operations: Vec<Op>) -> bool {
     operations.push(Op::Return);
