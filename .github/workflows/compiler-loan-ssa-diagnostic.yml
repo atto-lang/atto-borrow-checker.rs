@@ -48,6 +48,11 @@ jobs:
           test ! -s "$proof.err"
           diff -u <(printf '%s\n' unsat unsat unsat unsat unsat sat sat) "$proof.out"
           cat "$proof.out"
+          proof="$RUNNER_TEMP/research-loan-product-rank"
+          timeout 60s z3 -smt2 formal/atto-loan-product-rank.smt2 > "$proof.out" 2> "$proof.err"
+          test ! -s "$proof.err"
+          diff -u <(printf '%s\n' unsat unsat unsat unsat unsat sat sat) "$proof.out"
+          cat "$proof.out"
           echo "RESEARCH_LOAN_MODEL_ONLY_PASS"
       - name: Run independent Rust verifier tests and build CLI
         if: always() && steps.identity.outcome == 'success'
