@@ -226,32 +226,68 @@ fn one_function(name: String, entry: u32, rows: Vec<Row>) -> Result<FunctionRepo
     if owners.len() > MAX_LOANS {
         return Err(invalid("E_WIRE_LOAN_BUDGET"));
     }
-    // The independent SSA report is a MAY analysis. A use after a kill on
-    // just one predecessor may still appear live in that union. This closed
-    // DAG admits an additional MUST-active check in topological order.
-    // Each incoming set is intersected before the point's transfer. No
-    // external facts can choose one predecessor as the only possible path.
+    // The independent SSA report is a MAY analysis. The closed scalar
+    // producer additionally requires explicit lexical loan closure.
+    // Track MAY and MUST independently: no marker/end can use a loan absent
+    // on any path, and no return can silently discard a loan on any path.
     let mut by_id = vec![None; count + 1];
     for r in &rows {
         by_id[r.id as usize] = Some(r);
     }
     let mut must: Vec<Option<BTreeSet<u32>>> = vec![None; count + 1];
     must[entry as usize] = Some(BTreeSet::new());
+    let mut may: Vec<Option<BTreeSet<u32>>> = vec![None; count + 1];
+    may[entry as usize] = Some(BTreeSet::new());
     for id in order {
         let r = by_id[id as usize].ok_or_else(|| invalid("E_WIRE_POINT_INVENTORY"))?;
         let mut active = must[id as usize]
             .take()
             .ok_or_else(|| invalid("E_WIRE_CFG_NOT_CLOSED_DAG"))?;
-        // Only actual typed loads and writes through a loan require an
-        // active loan. Marker rows alone never grant authority.
+        let mut possible = may[id as usize]
+            .take()
+            .ok_or_else(|| invalid("E_WIRE_CFG_NOT_CLOSED_DAG"))?;
+        // Actual typed loads and stores require MUST-active authority.
+        // A marker is not an issuer and an end cannot retire an absent loan.
         if r.reads.iter().any(|(loan, _)| !active.contains(loan))
             || (r.kind == Kind::Set && r.via != 0 && !active.contains(&r.via))
         {
             return Err(invalid("E_WIRE_BORROWED_LOAD_HAS_NO_LIVE_LOAN"));
         }
+        // Explicit wire intervals are not SSA last-use intervals. Check
+        // conflicts even if a lexical loan has no subsequent value use.
+        if (r.trap || r.conditional) && !possible.is_empty() {
+            return Err(invalid("E_WIRE_UNPROVEN_EXCEPTION_OR_CONDITIONAL"));
+        }
+        let direct: BTreeSet<_> = r.direct.iter().copied().collect();
+        for loan in &possible {
+            let (owner, exclusive) = owners[loan];
+            if exclusive && direct.contains(&owner) {
+                return Err(invalid("E_WIRE_EXPLICIT_LOAN_OWNER_READ"));
+            }
+            if r.kind == Kind::Issue && owner == r.owner && (exclusive || r.flag == 1) {
+                return Err(invalid("E_WIRE_EXPLICIT_LOAN_CONFLICT"));
+            }
+            if r.kind == Kind::Set && owner == r.owner && *loan != r.via {
+                return Err(invalid("E_WIRE_EXPLICIT_LOAN_OWNER_WRITE"));
+            }
+        }
         match r.kind {
-            Kind::Issue => { active.insert(r.loan); }
-            Kind::End => { active.remove(&r.loan); }
+            Kind::Issue => {
+                active.insert(r.loan);
+                possible.insert(r.loan);
+            }
+            Kind::Marker if !active.contains(&r.loan) => {
+                return Err(invalid("E_WIRE_MARKER_HAS_NO_LIVE_LOAN"));
+            }
+            Kind::End => {
+                if !active.remove(&r.loan) {
+                    return Err(invalid("E_WIRE_END_HAS_NO_LIVE_LOAN"));
+                }
+                possible.remove(&r.loan);
+            }
+            Kind::Return if !possible.is_empty() => {
+                return Err(invalid("E_WIRE_RETURN_WITH_UNCLOSED_LOAN"));
+            }
             _ => {}
         }
         for &next in &r.succ {
@@ -260,6 +296,12 @@ fn one_function(name: String, entry: u32, rows: Vec<Row>) -> Result<FunctionRepo
                 prior.retain(|loan| active.contains(loan));
             } else {
                 *slot = Some(active.clone());
+            }
+            let slot = &mut may[next as usize];
+            if let Some(prior) = slot {
+                prior.extend(possible.iter().copied());
+            } else {
+                *slot = Some(possible.clone());
             }
         }
     }

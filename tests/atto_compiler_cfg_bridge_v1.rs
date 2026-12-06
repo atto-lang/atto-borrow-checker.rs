@@ -211,8 +211,16 @@ P|3|V|0|0|0|0|2|-|-|0|0\nEND\n"
 }
 
 fn joined_loan(end_left: bool, write: bool) -> String {
-    let left = if end_left { "P|3|E|1|0|0|0|5|-|-|0|0" } else { "P|3|V|0|0|0|0|5|-|-|0|0" };
-    let join = if write { "P|5|S|0|0|0|1|6|-|-|0|0" } else { "P|5|V|0|0|0|0|6|1:0|-|0|0" };
+    let left = if end_left {
+        "P|3|E|1|0|0|0|5|-|-|0|0"
+    } else {
+        "P|3|V|0|0|0|0|5|-|-|0|0"
+    };
+    let join = if write {
+        "P|5|S|0|0|0|1|6|-|-|0|0"
+    } else {
+        "P|5|V|0|0|0|0|6|1:0|-|0|0"
+    };
     let exclusive = u8::from(write);
     format!("{CONTRACT}\nF|main|1|7\nP|1|I|1|0|{exclusive}|0|2|-|-|0|0\nP|2|C|0|0|0|0|3,4|-|-|0|0\n{left}\nP|4|V|0|0|0|0|5|-|-|0|0\n{join}\nP|6|E|1|0|0|0|7|-|-|0|0\nP|7|R|0|0|0|0|-|-|-|0|0\nEND\n")
 }
@@ -232,4 +240,162 @@ fn join_requires_loan_active_on_every_incoming_path() {
             BridgeError::Invalid("E_WIRE_BORROWED_LOAD_HAS_NO_LIVE_LOAN")
         );
     }
+}
+
+fn lifecycle_manifest(rows: &[&str]) -> String {
+    format!(
+        "{CONTRACT}\nF|main|1|{}\n{}\nEND\n",
+        rows.len(),
+        rows.join("\n")
+    )
+}
+
+#[test]
+fn marker_before_issuer_is_not_authority() {
+    let wire = lifecycle_manifest(&[
+        "P|1|M|1|0|0|0|2|-|-|0|0",
+        "P|2|I|1|0|0|0|3|-|-|0|0",
+        "P|3|E|1|0|0|0|4|-|-|0|0",
+        "P|4|R|0|0|0|0|-|-|-|0|0",
+    ]);
+    assert_eq!(
+        analyze_manifest(&wire).unwrap_err(),
+        BridgeError::Invalid("E_WIRE_MARKER_HAS_NO_LIVE_LOAN")
+    );
+}
+
+#[test]
+fn end_before_issuer_and_duplicate_end_reject() {
+    for rows in [
+        [
+            "P|1|E|1|0|0|0|2|-|-|0|0",
+            "P|2|I|1|0|0|0|3|-|-|0|0",
+            "P|3|E|1|0|0|0|4|-|-|0|0",
+            "P|4|R|0|0|0|0|-|-|-|0|0",
+        ],
+        [
+            "P|1|I|1|0|0|0|2|-|-|0|0",
+            "P|2|E|1|0|0|0|3|-|-|0|0",
+            "P|3|E|1|0|0|0|4|-|-|0|0",
+            "P|4|R|0|0|0|0|-|-|-|0|0",
+        ],
+    ] {
+        assert_eq!(
+            analyze_manifest(&lifecycle_manifest(&rows)).unwrap_err(),
+            BridgeError::Invalid("E_WIRE_END_HAS_NO_LIVE_LOAN")
+        );
+    }
+}
+
+#[test]
+fn return_rejects_even_unused_unclosed_loan() {
+    let wire = lifecycle_manifest(&["P|1|I|1|0|0|0|2|-|-|0|0", "P|2|R|0|0|0|0|-|-|-|0|0"]);
+    assert_eq!(
+        analyze_manifest(&wire).unwrap_err(),
+        BridgeError::Invalid("E_WIRE_RETURN_WITH_UNCLOSED_LOAN")
+    );
+}
+
+#[test]
+fn branch_join_return_rejects_may_active_loan_independent_of_edge_order() {
+    for edges in ["2,3", "3,2"] {
+        let condition = format!("P|1|C|0|0|0|0|{edges}|-|-|0|0");
+        let wire = lifecycle_manifest(&[
+            &condition,
+            "P|2|I|1|0|0|0|4|-|-|0|0",
+            "P|3|V|0|0|0|0|4|-|-|0|0",
+            "P|4|R|0|0|0|0|-|-|-|0|0",
+        ]);
+        assert_eq!(
+            analyze_manifest(&wire).unwrap_err(),
+            BridgeError::Invalid("E_WIRE_RETURN_WITH_UNCLOSED_LOAN")
+        );
+    }
+}
+
+#[test]
+fn branch_local_loan_closed_before_join_is_valid() {
+    let wire = lifecycle_manifest(&[
+        "P|1|C|0|0|0|0|2,3|-|-|0|0",
+        "P|2|I|1|0|0|0|4|-|-|0|0",
+        "P|3|V|0|0|0|0|5|-|-|0|0",
+        "P|4|E|1|0|0|0|5|-|-|0|0",
+        "P|5|R|0|0|0|0|-|-|-|0|0",
+    ]);
+    assert!(analyze_manifest(&wire).is_ok());
+}
+
+#[test]
+fn unused_explicit_exclusive_loan_still_conflicts() {
+    let wire = lifecycle_manifest(&[
+        "P|1|I|1|0|1|0|2|-|-|0|0",
+        "P|2|I|2|0|0|0|3|-|-|0|0",
+        "P|3|E|2|0|0|0|4|-|-|0|0",
+        "P|4|E|1|0|0|0|5|-|-|0|0",
+        "P|5|R|0|0|0|0|-|-|-|0|0",
+    ]);
+    assert_eq!(
+        analyze_manifest(&wire).unwrap_err(),
+        BridgeError::Invalid("E_WIRE_EXPLICIT_LOAN_CONFLICT")
+    );
+    assert!(analyze_manifest(&wire.replace("P|1|I|1|0|1|", "P|1|I|1|0|0|")).is_ok());
+}
+
+#[test]
+fn explicit_loan_protects_owner_even_without_future_value_use() {
+    for (operation, expected) in [
+        ("P|2|V|0|0|0|0|3|-|0|0|0", "E_WIRE_EXPLICIT_LOAN_OWNER_READ"),
+        (
+            "P|2|S|0|0|0|0|3|-|-|0|0",
+            "E_WIRE_EXPLICIT_LOAN_OWNER_WRITE",
+        ),
+        (
+            "P|2|V|0|0|0|0|3|-|-|1|0",
+            "E_WIRE_UNPROVEN_EXCEPTION_OR_CONDITIONAL",
+        ),
+        (
+            "P|2|V|0|0|0|0|3|-|-|0|1",
+            "E_WIRE_UNPROVEN_EXCEPTION_OR_CONDITIONAL",
+        ),
+    ] {
+        let wire = lifecycle_manifest(&[
+            "P|1|I|1|0|1|0|2|-|-|0|0",
+            operation,
+            "P|3|E|1|0|0|0|4|-|-|0|0",
+            "P|4|R|0|0|0|0|-|-|-|0|0",
+        ]);
+        assert_eq!(
+            analyze_manifest(&wire).unwrap_err(),
+            BridgeError::Invalid(expected)
+        );
+    }
+}
+
+#[test]
+fn possible_loan_on_one_branch_blocks_conflicting_join_operation() {
+    for edges in ["2,3", "3,2"] {
+        let condition = format!("P|1|C|0|0|0|0|{edges}|-|-|0|0");
+        let wire = lifecycle_manifest(&[
+            &condition,
+            "P|2|I|1|0|1|0|4|-|-|0|0",
+            "P|3|V|0|0|0|0|4|-|-|0|0",
+            "P|4|V|0|0|0|0|5|-|0|0|0",
+            "P|5|R|0|0|0|0|-|-|-|0|0",
+        ]);
+        assert_eq!(
+            analyze_manifest(&wire).unwrap_err(),
+            BridgeError::Invalid("E_WIRE_EXPLICIT_LOAN_OWNER_READ")
+        );
+    }
+}
+
+#[test]
+fn explicit_end_restores_owner_access_before_trap() {
+    let wire = lifecycle_manifest(&[
+        "P|1|I|1|0|1|0|2|-|-|0|0",
+        "P|2|E|1|0|0|0|3|-|-|0|0",
+        "P|3|S|0|0|0|0|4|-|0|1|0",
+        "P|4|R|0|0|0|0|-|-|-|0|0",
+    ]);
+    assert!(analyze_manifest(&wire).is_ok());
 }
