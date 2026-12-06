@@ -18,6 +18,12 @@ See [hybrid integration design](docs/HYBRID_COMPILER_INTEGRATION.md).
 
 The new `ownership_bang_v1` source-census-to-MIR bridge checks typed `copy!`, `take!`, `borrow!`, `borrow! mut`, and immutable/frozen `share!` operations against the same canonical V0 ownership transitions. It includes loan-bound reads and detached Copy-through semantics, and rejects borrowed/actor-state Share authority laundering. **Compilers keep their native same-pass checkers.** The Rust oracle is a differential/strict verifier, not an obligatory per-expression process. See [ownership-bang master contract](docs/OWNERSHIP_BANG_MASTER_V1.md). No backend guest parity is claimed.
 
+## Pony-inspired reference capability MIR (experimental)
+
+`src/reference_capability_mir_v1.rs` adds a separate bounded typed-MIR authority model for `iso`, `val`, `ref`, `box`, `trn`, and `tag`. It checks actor/domain-bound access, consuming Iso transfer, Trn/Iso freeze into Val, immutable Val sharing, identity-only Tag views, linear handle IDs, instruction/effect inventory, acyclic CFGs and exact capability-state joins.
+
+**HOST MODEL ONLY / NOT GUEST OR BACKEND CERTIFICATION.** Box is deliberately modeled as a scoped read loan that blocks mutation while live; this is a conservative Atto subset, not exact Pony viewpoint adaptation. The verifier does not authenticate source-derived MIR, transitive object-graph immutability, closure captures, FFI or runtime leases. It does not implement READ_LEASE/WRITE_LEASE, cancellation/quiescence or remote capabilities. See [reference capability MIR v1](docs/REFERENCE_CAPABILITY_MIR_V1.md). The new Rust regression target is `tests/reference_capability_mir_v1.rs`.
+
 ## Current implementation
 
 `actor_arena_ref32_v1` models nonzero 32-bit arena-relative offsets, per-actor/arena/generation identity, allocation extents and alignment, overflow-denial, and stale-retirement rejection. Its independent Rust tests are **model-only**: there is no actual native heap, pointer, physical shared-memory guard, compiler lowering, or quiescence proof in this module. Backend integrations must retain arena/domain/generation metadata outside the 32-bit guest offset, verify each access, and separately enforce loan and physical-retirement rules.
