@@ -98,7 +98,7 @@ fn tag_allows_identity_only_and_can_cross_actor_boundary() {
 #[test]
 fn box_view_blocks_freeze_and_cannot_itself_be_frozen() {
     assert_eq!(code(vec![
-        init(1, Capability::Ref, 10, 100),
+        init(1, Capability::Iso, 10, 100),
         Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100, into_actor: 10, into_domain: 100 },
         Op::Freeze { from: 1, into: 3, actor: 10, domain: 100 }, Op::Return,
     ]), "E_CAP_BOX_VIEW_ACTIVE");
@@ -163,4 +163,32 @@ fn divergent_capability_state_at_cfg_join_is_rejected() {
         ],
     };
     assert_eq!(cap::verify(&f).unwrap_err().code, "E_CAP_MIR_JOIN_UNPROVEN");
+}
+
+#[test]
+fn share_and_view_transitions_require_authorized_source_context() {
+    assert_eq!(code(vec![
+        init(1, Capability::Iso, 10, 100),
+        Op::Freeze { from: 1, into: 2, actor: 20, domain: 100 },
+        Op::Return,
+    ]), "E_CAP_ACTOR_DOMAIN");
+
+    assert_eq!(code(vec![
+        init(1, Capability::Ref, 10, 100),
+        Op::View { from: 1, into: 2, capability: Capability::Tag, actor: 20, domain: 200, into_actor: 30, into_domain: 300 },
+        Op::Return,
+    ]), "E_CAP_ACTOR_DOMAIN");
+}
+
+#[test]
+fn immutable_box_view_can_be_created_in_an_authorized_remote_domain() {
+    let f = make(vec![
+        init(1, Capability::Iso, 10, 100),
+        Op::Freeze { from: 1, into: 2, actor: 10, domain: 100 },
+        Op::View { from: 2, into: 3, capability: Capability::Box, actor: 10, domain: 100, into_actor: 20, into_domain: 200 },
+        Op::Read { value: 3, actor: 20, domain: 200 },
+        Op::EndView { value: 3, actor: 20, domain: 200 },
+        Op::Return,
+    ]);
+    assert!(cap::verify(&f).is_ok());
 }
