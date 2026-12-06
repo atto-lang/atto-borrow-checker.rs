@@ -500,6 +500,19 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
                     return Err(bad("E_CAP_ACTOR_DOMAIN"));
                 }
             }
+            let next_box_count = if capability == Capability::Box {
+                Some(
+                    state
+                        .box_view_counts
+                        .get(&source.allocation)
+                        .copied()
+                        .unwrap_or(0)
+                        .checked_add(1)
+                        .ok_or_else(|| bad("E_CAP_VIEW_COUNT_OVERFLOW"))?,
+                )
+            } else {
+                None
+            };
             state.ever_handles.insert(into);
             state.handles.insert(
                 into,
@@ -511,9 +524,8 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
                     owning: false,
                 },
             );
-            if capability == Capability::Box {
-                let count = state.box_view_counts.entry(source.allocation).or_insert(0);
-                *count = count.checked_add(1).ok_or_else(|| bad("E_CAP_VIEW_COUNT_OVERFLOW"))?;
+            if let Some(count) = next_box_count {
+                state.box_view_counts.insert(source.allocation, count);
             }
         }
         Op::EndView {
@@ -528,17 +540,23 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
             if h.actor != actor || h.domain != domain {
                 return Err(bad("E_CAP_ACTOR_DOMAIN"));
             }
-            state.handles.remove(&value);
-            if h.capability == Capability::Box {
-                let Some(count) = state.box_view_counts.get_mut(&h.allocation) else {
+            let next_box_count = if h.capability == Capability::Box {
+                let Some(count) = state.box_view_counts.get(&h.allocation).copied() else {
                     return Err(bad("E_CAP_VIEW_COUNT_CORRUPT"));
                 };
-                if *count == 0 {
+                if count == 0 {
                     return Err(bad("E_CAP_VIEW_COUNT_CORRUPT"));
                 }
-                *count -= 1;
-                if *count == 0 {
+                Some(count - 1)
+            } else {
+                None
+            };
+            state.handles.remove(&value);
+            if let Some(count) = next_box_count {
+                if count == 0 {
                     state.box_view_counts.remove(&h.allocation);
+                } else {
+                    state.box_view_counts.insert(h.allocation, count);
                 }
             }
         }
