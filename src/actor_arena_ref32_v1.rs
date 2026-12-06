@@ -226,10 +226,15 @@ impl ActorArenaRef32 {
     /// The opaque reference is authenticated against this metadata model.
     /// This is a synchronous snapshot, not a physical memory pin.
     pub fn checked_allocation_span(
-        &self, reference: Ref32, requesting_actor: u64, expected_generation: u64,
+        &self,
+        reference: Ref32,
+        requesting_actor: u64,
+        expected_generation: u64,
     ) -> Result<(u64, u64), Ref32Error> {
         self.checked_offset(reference, requesting_actor, expected_generation, 0, 1, 1)?;
-        let i = self.allocations.binary_search_by_key(&reference.offset, |a| a.offset)
+        let i = self
+            .allocations
+            .binary_search_by_key(&reference.offset, |a| a.offset)
             .map_err(|_| Ref32Error::StaleAllocation)?;
         let a = self.allocations.get(i).ok_or(Ref32Error::StaleAllocation)?;
         let base = u64::from(a.offset);
