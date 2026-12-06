@@ -1,0 +1,6 @@
+# Draft: Propose equivalence gate for local ownership fast paths
+
+Retain V0/V1 and existing cyclic model boundaries; no per-expression Rust IPC. For a declared finite typed-CFG fragment, generate move/copy/drop, shared/exclusive loan, branches and suspension cases; compare local checker admission and rejection codes to oracle. Formal invariant: accepted paths never read moved values or hold overlapping exclusive/conflicting loans; unsupported cyclic/destructor cases stay unsupported. Compare serial and bounded parallel verification with deterministic diagnostics; preserve source-span, MIR provenance and complete census. Use bounded exhaustive checks or Kani as appropriate; state explored bounds and distinguish proof from concrete guest tests. Candidate disagreement fails closed, not majority vote.
+
+## Dependencies and gates
+See [benchmark protocol](https://github.com/atto-lang/atto-benchmarks/pull/16), [syntax agreement](https://github.com/atto-lang/atto-spec/pull/522) and [evidence admission](https://github.com/atto-lang/atto-platform-conformance/pull/1264). Reconcile existing Atto and legacy work before coding. Exact-head execution required; this is a draft design, not tested support.
