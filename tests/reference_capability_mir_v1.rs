@@ -627,3 +627,58 @@ fn multiple_box_views_keep_write_excluded_until_the_last_view_ends() {
     ];
     assert!(cap::verify(&make(released)).is_ok());
 }
+
+#[test]
+fn state_fanout_work_is_bounded_before_join_copies() {
+    let mut instructions = Vec::new();
+    for value in 1..=400u32 {
+        let operation = init(value, Capability::Iso, 10, 100);
+        instructions.push(Instruction {
+            instruction_id: value as u64,
+            source_node_id: value as u64 + 1000,
+            effect: Effect::Ownership,
+            operation,
+        });
+    }
+    let expected_instruction_ids = instructions.iter().map(|i| i.instruction_id).collect();
+    let function = Function {
+        version: cap::CONTRACT_VERSION.to_owned(),
+        producer: Producer {
+            compiler_git_sha: "a".repeat(40),
+            source_sha256: "b".repeat(64),
+            source_unit_id: 1,
+            function_id: 1,
+        },
+        entry: 0,
+        expected_instruction_ids,
+        blocks: vec![
+            Block {
+                id: 0,
+                instructions,
+                successors: (1..=40).collect(),
+            },
+            Block {
+                id: 1,
+                instructions: vec![Instruction {
+                    instruction_id: 401,
+                    source_node_id: 1401,
+                    effect: Effect::Control,
+                    operation: Op::Return,
+                }],
+                successors: vec![],
+            },
+        ].into_iter().chain((2..=40).map(|id| Block {
+            id,
+            instructions: vec![],
+            successors: vec![1],
+        })).collect(),
+    };
+    let mut function = function;
+    function.expected_instruction_ids.push(401);
+    // Every branch carries hundreds of live owner facts; cumulative comparison/
+    // clone work exceeds the fixed analysis budget and must fail deterministically.
+    assert_eq!(
+        cap::verify(&function).unwrap_err().code,
+        "E_CAP_MIR_STATE_WORK_BUDGET"
+    );
+}

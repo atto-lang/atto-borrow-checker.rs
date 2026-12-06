@@ -9,6 +9,7 @@ const MAX_EDGES: usize = 16_384;
 const MAX_OPS_PER_BLOCK: usize = 1024;
 const MAX_OPS: usize = 100_000;
 const MAX_HANDLES: usize = 16_384;
+const MAX_STATE_FANOUT_WORK: usize = 1_000_000;
 
 pub type ValueId = u32;
 pub type ActorId = u32;
@@ -240,6 +241,9 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
     incoming.insert(function.entry, State::default());
     let mut exits = BTreeMap::new();
     let mut shared_vals = BTreeMap::new();
+    // Charge full state comparisons/clones at every outgoing edge. A small
+    // CFG with a large owner set must not amplify into unbounded work.
+    let mut state_fanout_work = 0usize;
     for id in order {
         let Some(mut state) = incoming.remove(&id) else {
             return Err(diag("E_CAP_MIR_UNREACHABLE", id, 0));
@@ -275,7 +279,17 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
             exits.insert(id, owners);
             shared_vals.insert(id, shared);
         }
+        let state_cost = state
+            .handles
+            .len()
+            .saturating_add(state.allocations.len())
+            .saturating_add(state.ever_handles.len())
+            .saturating_add(state.box_view_counts.len());
         for &next in &block.successors {
+            state_fanout_work = state_fanout_work.saturating_add(state_cost);
+            if state_fanout_work > MAX_STATE_FANOUT_WORK {
+                return Err(diag("E_CAP_MIR_STATE_WORK_BUDGET", id, block.instructions.len()));
+            }
             if let Some(previous) = incoming.get(&next) {
                 if previous != &state {
                     return Err(diag("E_CAP_MIR_JOIN_UNPROVEN", next, 0));
