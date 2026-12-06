@@ -148,8 +148,11 @@ mod tests {
                     for &(other_offset, other_width) in &lanes {
                         for &a in &ranges {
                             for &b in &ranges {
-                                let expected = bytes(a, offset, width)
-                                    .is_disjoint(&bytes(b, other_offset, other_width));
+                                let expected = bytes(a, offset, width).is_disjoint(&bytes(
+                                    b,
+                                    other_offset,
+                                    other_width,
+                                ));
                                 let actual = layout
                                     .field_ranges_disjoint(a, other_offset, other_width, b)
                                     .unwrap();
