@@ -1,0 +1,40 @@
+name: Temporary reference capability rustfmt extraction
+on:
+  pull_request:
+    paths:
+      - "src/reference_capability_mir_v1.rs"
+      - "tests/reference_capability_mir_v1.rs"
+      - ".github/workflows/temporary-reference-capability-format.yml"
+permissions:
+  contents: read
+jobs:
+  format-and-focused-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact PR head
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: "1.99.1"
+          components: rustfmt
+      - name: Format and run focused verifier tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all
+          cargo test --test reference_capability_mir_v1 --locked
+          echo "BEGIN_FORMATTED_SOURCE_BASE64"
+          base64 -w0 src/reference_capability_mir_v1.rs
+          echo
+          echo "END_FORMATTED_SOURCE_BASE64"
+          echo "BEGIN_FORMATTED_TESTS_BASE64"
+          base64 -w0 tests/reference_capability_mir_v1.rs
+          echo
+          echo "END_FORMATTED_TESTS_BASE64"
+          printf "tree=%s\n" "$(git write-tree)"
