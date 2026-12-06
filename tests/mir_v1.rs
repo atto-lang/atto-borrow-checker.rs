@@ -330,3 +330,149 @@ fn oversized_block_operation_vector_is_rejected_before_lowering() {
     mir.blocks[0].instructions = vec![instruction(1, Effect::Control, Op::Return); 1025];
     reject_invalid(&mir, "E_MIR_CFG_BUDGET");
 }
+
+#[test]
+fn paired_send_mir_requires_actor_effect_and_strict_settlement() {
+    use atto_borrow_checker::mir_v1::verify_mir_paired_sends_v1;
+    use atto_borrow_checker::wire_v1::{decode_mir, encode_mir};
+
+    let mut mir = good();
+    mir.expected_instruction_ids.extend([3, 4]);
+    if let Op::Init { traits, .. } = &mut mir.blocks[0].instructions[0].operation {
+        traits.is_send = true;
+    }
+    mir.blocks[0].instructions.splice(
+        1..1,
+        [
+            instruction(
+                3,
+                Effect::ActorBoundary,
+                Op::ActorSendPrepare {
+                    owner: 1,
+                    ticket: 7,
+                },
+            ),
+            instruction(
+                4,
+                Effect::ActorBoundary,
+                Op::ActorSendCommitOwned {
+                    owner: 1,
+                    ticket: 7,
+                },
+            ),
+        ],
+    );
+    assert!(verify_mir_paired_sends_v1(&mir).unwrap().cleanup_by_exit[&0].is_empty());
+    let encoded = encode_mir(&mir);
+    let decoded = decode_mir(&encoded, "paired").unwrap();
+    assert_eq!(
+        atto_borrow_checker::conformance_v1::verdict_for_mir_paired_sends_v1(&decoded).code(),
+        None
+    );
+    mir.blocks[0].instructions[2].effect = Effect::Ownership;
+    assert_eq!(
+        verify_mir_paired_sends_v1(&mir),
+        Err(MirError::Invalid("E_MIR_EFFECT_MISMATCH"))
+    );
+    mir.blocks[0].instructions[2].effect = Effect::ActorBoundary;
+    mir.blocks[0].instructions[2].operation = Op::ActorSendCommit { ticket: 7 };
+    assert!(verify_mir(&mir).is_ok());
+    match verify_mir_paired_sends_v1(&mir).unwrap_err() {
+        MirError::Unsafe(d) => assert_eq!(d.code, "E_CHANNEL_SEND_PAIRED_REQUIRED"),
+        _ => panic!("expected strict paired-settlement rejection"),
+    }
+}
+
+#[test]
+fn paired_send_cli_rejects_legacy_settlement_without_hybrid_fallback() {
+    use atto_borrow_checker::wire_v1::{encode_mir, parse_json, write_json, Json};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    fn invoke(mir: &MirFunction, command: &str) -> (i32, Json) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_atto-borrow-conform"))
+            .args([command, "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(write_json(&encode_mir(mir)).as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.stderr.is_empty(), "{:?}", output.stderr);
+        let doc = parse_json(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
+        (output.status.code().unwrap(), doc)
+    }
+
+    fn field<'a>(doc: &'a Json, name: &str) -> &'a Json {
+        match doc {
+            Json::Obj(fields) => &fields.iter().find(|(key, _)| key == name).unwrap().1,
+            _ => panic!("expected object"),
+        }
+    }
+
+    let mut mir = good();
+    mir.expected_instruction_ids.extend([3, 4]);
+    if let Op::Init { traits, .. } = &mut mir.blocks[0].instructions[0].operation {
+        traits.is_send = true;
+    }
+    mir.blocks[0].instructions.splice(
+        1..1,
+        [
+            instruction(
+                3,
+                Effect::ActorBoundary,
+                Op::ActorSendPrepare {
+                    owner: 1,
+                    ticket: 7,
+                },
+            ),
+            instruction(
+                4,
+                Effect::ActorBoundary,
+                Op::ActorSendCommitOwned {
+                    owner: 1,
+                    ticket: 7,
+                },
+            ),
+        ],
+    );
+    let (status, doc) = invoke(&mir, "verify-mir-paired-sends-v1");
+    assert_eq!(status, 0);
+    assert_eq!(field(&doc, "profile"), &Json::Str("paired-sends-v1".into()));
+    assert_eq!(field(&doc, "scope"), &Json::Str("MODEL_ONLY".into()));
+    assert_eq!(field(&doc, "verdict"), &Json::Str("accept".into()));
+
+    mir.blocks[0].instructions[2].operation = Op::ActorSendCommit { ticket: 7 };
+    assert_eq!(invoke(&mir, "verify-mir").0, 0);
+    let (status, doc) = invoke(&mir, "verify-mir-paired-sends-v1");
+    assert_eq!(status, 1);
+    assert_eq!(
+        field(&doc, "code"),
+        &Json::Str("E_CHANNEL_SEND_PAIRED_REQUIRED".into())
+    );
+    assert_eq!(field(&doc, "memory"), &Json::Null);
+
+    mir.blocks[0].instructions[2].operation = Op::ActorSendCommitOwned {
+        owner: 2,
+        ticket: 7,
+    };
+    let (status, doc) = invoke(&mir, "verify-mir-paired-sends-v1");
+    assert_eq!(status, 1);
+    assert_eq!(
+        field(&doc, "code"),
+        &Json::Str("E_CHANNEL_SEND_OWNER_MISMATCH".into())
+    );
+    mir.expected_instruction_ids.push(5);
+    let (status, doc) = invoke(&mir, "verify-mir-paired-sends-v1");
+    assert_eq!(status, 1);
+    assert_eq!(
+        field(&doc, "code"),
+        &Json::Str("E_MIR_INCOMPLETE_INVENTORY".into())
+    );
+}

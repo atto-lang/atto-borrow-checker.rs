@@ -588,6 +588,14 @@ pub fn decode_op(value: &Json, at: &str) -> Result<WireOp, WireError> {
         "ActorSendAbort" => Op::ActorSendAbort {
             ticket: f.u32("ticket")?,
         },
+        "ActorSendCommitOwned" => Op::ActorSendCommitOwned {
+            owner: f.u32("owner")?,
+            ticket: f.u32("ticket")?,
+        },
+        "ActorSendAbortOwned" => Op::ActorSendAbortOwned {
+            owner: f.u32("owner")?,
+            ticket: f.u32("ticket")?,
+        },
         "ActorSendMove" => Op::ActorSendMove {
             owner: f.u32("owner")?,
         },
@@ -732,6 +740,16 @@ pub fn encode_op(op: &Op) -> Json {
             vec![("op", s("ActorSendCommit")), ("ticket", n(ticket))]
         }
         Op::ActorSendAbort { ticket } => vec![("op", s("ActorSendAbort")), ("ticket", n(ticket))],
+        Op::ActorSendCommitOwned { owner, ticket } => vec![
+            ("op", s("ActorSendCommitOwned")),
+            ("owner", n(owner)),
+            ("ticket", n(ticket)),
+        ],
+        Op::ActorSendAbortOwned { owner, ticket } => vec![
+            ("op", s("ActorSendAbortOwned")),
+            ("owner", n(owner)),
+            ("ticket", n(ticket)),
+        ],
         Op::ActorSendMove { owner } => vec![("op", s("ActorSendMove")), ("owner", n(owner))],
         Op::ActorSendCopy { owner } => vec![("op", s("ActorSendCopy")), ("owner", n(owner))],
         Op::PublishFrozen {
