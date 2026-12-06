@@ -1,0 +1,45 @@
+; Restricted 64-bit may-loan transfer obligations, not full borrow-checker soundness.
+(set-logic QF_BV)
+(declare-const a (_ BitVec 64))
+(declare-const b (_ BitVec 64))
+(declare-const k (_ BitVec 64))
+(declare-const g (_ BitVec 64))
+(define-fun f ((x (_ BitVec 64))) (_ BitVec 64) (bvor (bvand x (bvnot k)) g))
+(define-fun subset ((x (_ BitVec 64)) (y (_ BitVec 64))) Bool (= (bvand x y) x))
+; Distributivity over MAY join.
+(push)
+(assert (distinct (f (bvor a b)) (bvor (f a) (f b))))
+(check-sat)
+(pop)
+; Monotonicity under subset.
+(push)
+(assert (subset a b))
+(assert (not (subset (f a) (f b))))
+(check-sat)
+(pop)
+; Killed, not regenerated facts cannot survive.
+(push)
+(assert (distinct (bvand (f a) (bvand k (bvnot g))) (_ bv0 64)))
+(check-sat)
+(pop)
+; All generated facts survive.
+(push)
+(assert (not (subset g (f a))))
+(check-sat)
+(pop)
+; A no-kill mutation is observable.
+(push)
+(assert (distinct (f a) (bvor a g)))
+(check-sat)
+(pop)
+; A wrong intersection join loses facts.
+(push)
+(assert (distinct (bvor (f a) (f b)) (bvand (f a) (f b))))
+(check-sat)
+(pop)
+; Nonvacuity: overlapping kill/gen means gen wins.
+(push)
+(assert (distinct (bvand k g) (_ bv0 64)))
+(assert (subset g (f a)))
+(check-sat)
+(pop)

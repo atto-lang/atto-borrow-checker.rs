@@ -4,6 +4,8 @@
 //! Explicit named lifetimes never grant extra ownership or turn a borrow into
 //! something Sendable. Implicit argument borrowing uses the same machinery.
 use crate::{BorrowKind, LoanId, OwnerId};
+/// Closed acyclic whole-owner reborrow diagnostic profile.
+pub mod reborrow_cfg;
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_SCOPE_DEPTH: usize = 128;
@@ -32,19 +34,19 @@ pub enum Error {
     RootScopeExit,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Scope {
     names: Vec<String>,
     owners: Vec<OwnerId>,
     live_loans: usize,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Owner {
     depth: usize,
     shared: usize,
     exclusive: bool,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Loan {
     owner: OwnerId,
     mutable: bool,
