@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'formal/research-transitive-call-effects-v1.mjs'
+      - 'formal/research-transitive-effect-induction.smt2'
       - '.github/workflows/research-transitive-call-effects.yml'
 permissions:
   contents: read
@@ -23,3 +24,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           timeout 60s node formal/research-transitive-call-effects-v1.mjs
           echo TRANSITIVE_CALL_EFFECT_MODEL_ONLY_PASS
+      - name: Replay inductive algebra obligations
+        run: |
+          set -euo pipefail
+          if ! command -v z3 >/dev/null; then
+            sudo timeout 120s apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends z3
+          fi
+          timeout 60s z3 -smt2 formal/research-transitive-effect-induction.smt2 > "$RUNNER_TEMP/effect.out" 2> "$RUNNER_TEMP/effect.err"
+          test ! -s "$RUNNER_TEMP/effect.err"
+          diff -u <(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat) "$RUNNER_TEMP/effect.out"
+          cat "$RUNNER_TEMP/effect.out"
