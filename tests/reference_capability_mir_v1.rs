@@ -154,12 +154,12 @@ fn divergent_capability_state_at_cfg_join_is_rejected() {
             source_unit_id: 1, function_id: 1,
         },
         entry: 0,
-        expected_instruction_ids: vec![1, 2, 3, 4],
+        expected_instruction_ids: vec![1, 2, 3],
         blocks: vec![
             Block { id: 0, instructions: vec![inst(1, Effect::Ownership, init(1, Capability::Iso, 10, 100))], successors: vec![1, 2] },
             Block { id: 1, instructions: vec![inst(2, Effect::ActorBoundary, Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100 })], successors: vec![3] },
-            Block { id: 2, instructions: vec![inst(3, Effect::Control, Op::Return)], successors: vec![3] },
-            Block { id: 3, instructions: vec![inst(4, Effect::Control, Op::Return)], successors: vec![] },
+            Block { id: 2, instructions: vec![], successors: vec![3] },
+            Block { id: 3, instructions: vec![inst(3, Effect::Control, Op::Return)], successors: vec![] },
         ],
     };
     assert_eq!(cap::verify(&f).unwrap_err().code, "E_CAP_MIR_JOIN_UNPROVEN");
