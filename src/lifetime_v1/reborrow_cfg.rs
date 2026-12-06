@@ -348,7 +348,10 @@ mod tests {
         assert_eq!(left.loans, reversed.loans);
         assert!(left.check_loan_access(1, 1, Mutable).is_ok());
         for id in [2, 3] {
-            assert_eq!(left.check_loan_access(1, id, Shared), Err(Error::UnknownLoan));
+            assert_eq!(
+                left.check_loan_access(1, id, Shared),
+                Err(Error::UnknownLoan)
+            );
             assert_eq!(left.reborrow(1, id, Shared), Err(Error::DuplicateLoan));
         }
         left.reborrow(1, 4, Mutable).unwrap();
