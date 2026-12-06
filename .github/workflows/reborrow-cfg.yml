@@ -5,6 +5,7 @@ on:
       - 'src/lifetime_v1.rs'
       - 'src/lifetime_v1/**'
       - 'verification/formal/reborrow-cfg-induction.smt2'
+      - 'verification/formal/reborrow-join-authority.smt2'
       - '.github/workflows/reborrow-cfg.yml'
 permissions:
   contents: read
@@ -29,3 +30,12 @@ jobs:
           actual="$(z3 -T:30 verification/formal/reborrow-cfg-induction.smt2)"
           printf '%s\n' "$actual"
           test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+      - name: Replay branch-join authority induction and mutation witnesses
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/reborrow-join-authority"
+          timeout 60s z3 -smt2 verification/formal/reborrow-join-authority.smt2 > "$proof.out" 2> "$proof.err"
+          test ! -s "$proof.err"
+          diff -u <(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat) "$proof.out"
+          cat "$proof.out"
+          echo REBORROW_JOIN_ABSTRACT_ONLY_PASS
