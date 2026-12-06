@@ -96,7 +96,11 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
     }
     if !blocks.contains_key(&function.entry) { return Err(diag("E_CAP_MIR_ENTRY", function.entry, 0)); }
     for block in &function.blocks {
+        let mut seen_successors = BTreeSet::new();
         for &next in &block.successors {
+            if !seen_successors.insert(next) {
+                return Err(diag("E_CAP_MIR_DUPLICATE_SUCCESSOR", block.id, 0));
+            }
             let Some(degree) = indegree.get_mut(&next) else { return Err(diag("E_CAP_MIR_UNKNOWN_SUCCESSOR", block.id, 0)); };
             *degree = degree.saturating_add(1);
         }
