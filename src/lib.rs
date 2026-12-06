@@ -32,6 +32,8 @@ pub mod lifetime_v1;
 pub mod mir_lifetime_census_v1;
 pub mod polonius_facts_v1;
 pub mod polonius_ssa_v1;
+/// Pony-inspired reference-capability typed-MIR model; host verifier only.
+pub mod reference_capability_mir_v1;
 /// Real host-side Arc/Weak, immutable graph, and Pin<Box<T>> safety model.
 /// Native guest admission still requires independently verified compiler IR.
 pub mod runtime_capabilities_v1;
