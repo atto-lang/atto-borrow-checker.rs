@@ -23,7 +23,8 @@ is invalid.
 | `Init` | `owner`, `copy`, `send` (booleans: type-checker facts, never guesses) |
 | `Read`, `Write`, `Drop`, `RelocateStorage`, `TaskCaptureCopy`, `TaskCaptureMove`, `ActorHopBorrow`, `ActorSendMove`, `ActorSendCopy` | `owner` |
 | `Borrow` | `owner`, `loan`, `kind` (`Shared` \| `Mutable`) |
-| `WriteThrough` | `owner`, `loan` |
+| `ReadThrough`, `WriteThrough` | `owner`, `loan` (access only through that live loan) |
+| `CopyThrough` | `owner`, `loan`, `into`, `detachedProven` (detached Copy snapshot through a loan) |
 | `EndBorrow` | `loan` |
 | `Move`, `Copy` | `from`, `into` (`into` is a fresh owner id) |
 | `DeepCopy` | `from`, `into`, `graphProven` |
@@ -103,9 +104,83 @@ Check one function with `atto-borrow-conform verify-mir fn.json`.
 - `local.code` is required on reject and must be a registry code (canonical
   or family); non-ownership rejects such as `E_SYNTAX` are allowed too.
 - Give exactly one of `mir` and `mirUnavailable` (a reason string).
+- The report compiler SHA must be a 40-digit hexadecimal Git commit SHA.
+  When present, the MIR producer SHA must match it. CI still has to bind
+  the claimed commit to the compiler that produced the report.
 - Optional key: `note`.
 
-Run `atto-borrow-conform cross-check report.jsonl [--allow-stricter] [--require-mir]`.
+Run `atto-borrow-conform cross-check report.jsonl [--allow-stricter|--require-agreement] [--source-inventory inventory.json] [--require-mir] [--engine v0|hybrid]`.
+The default engine is `hybrid`: V0, then `cyclic_v1` for graphs V0 rejects only at its
+join/cycle model limits (see the conformance plan). Each `canonical` verdict carries
+`engine` (`v0` or `cyclic_v1`), and the summary counts `decidedByCyclicV1`. A corpus
+header may declare `"engine": "hybrid"` (default `v0`).
 The output is JSON Lines, one classified line per record, ending with a
 `summary` line. Exit status is 0 when conformant, 1 when not, and 2 on an
-input error.
+input error. Empty reports are input errors. An unsupported MIR effect
+still requires a valid instruction inventory.
+
+Use `--require-agreement` for a release check over a declared ownership
+profile. Every submitted record must classify as `AGREE`, including records
+for expected ownership rejections. An unavailable export, an out-of-scope
+graph, or a syntax/type rejection fails this check. The summary records
+`requireAgreement`.
+
+### Source and function inventory
+
+`--source-inventory inventory.json` requires `AGREE` and checks the complete
+set of report records for one compiler invocation against an independent
+inventory. For example, an invocation with a linked provider can declare both
+source units in the inventory.
+
+```json
+{
+  "schema": "atto-borrow-report-inventory-v1",
+  "backend": "rs",
+  "compilerGitSha": "<40 hex>",
+  "sources": [
+    {
+      "sourceUnitId": 1,
+      "sourcePath": "main.atto",
+      "sourceSha256": "<64 hex>",
+      "functions": [{"functionId": 2, "function": "main"}]
+    },
+    {
+      "sourceUnitId": 2,
+      "sourcePath": "vendor/math.atto",
+      "sourceSha256": "<64 hex>",
+      "functions": [{"functionId": 1, "function": "math$twice"}]
+    }
+  ]
+}
+```
+
+Source paths and function labels compare literally, including compiler-generated
+labels. Paths and nonzero unit IDs are each unique. Nonzero function IDs are
+unique within each unit. Report order is immaterial. Each function must have
+exactly one row with MIR whose producer unit, function ID, and source digest
+match the inventory. The report backend and compiler commit must also match.
+A missing, repeated, or mismatched row is an input error (exit 2, no summary).
+A complete comparison adds `sourceInventoryChecked: true` to the summary.
+
+Generate the inventory from trusted release inputs, including digests of the
+exact source bytes and the expected functions independently of the submitted
+report. CI must authenticate the compiler build and establish that its MIR
+represents the checked sources. An inventory unit with an empty `functions`
+array has no matching rows, so its source digest still needs independent CI
+verification. Build options, locks, and other inputs also need independent CI
+verification. Each inventory must contain at least one expected function.
+
+## Memory plan (zero-GC)
+
+For a canonically accepted function, `verify-mir` output and each
+`cross-check` record carry `memory`. It is `null` when the function was
+rejected or not exported. The plan is computed by `src/drop_plan_v1.rs`, and
+the strategy is explained in `docs/ZERO_GC_AOT_PLAN.md`.
+
+```json
+"memory": {"strategy": "STATIC" | "STATIC_WITH_FLAGS" | "REGION_MANAGED",
+           "exitDrops": {"<exit block>": [{"owner": 2, "flagged": false}, ...]},
+           "flaggedOwners": [...], "transferred": [...], "sharedRegions": [...]}
+```
+
+The `cross-check` summary adds `memoryStrategies` (a count per strategy).

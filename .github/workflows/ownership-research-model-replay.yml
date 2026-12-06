@@ -1,0 +1,51 @@
+name: Ownership research model replay
+on:
+  pull_request:
+    paths:
+      - 'research/2026-12/**'
+      - '.github/workflows/ownership-research-model-replay.yml'
+permissions:
+  contents: read
+jobs:
+  model-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact source identity
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+      - name: Install solver
+        run: |
+          set -euo pipefail
+          if ! command -v z3 >/dev/null; then
+            sudo timeout 120s apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends z3
+          fi
+          z3 --version
+          node --version
+      - name: Replay bounded projection and atomic ticket models
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          trap 'rm -rf "$d"' EXIT
+          timeout 60s node research/2026-12/finite-path-overlap.mjs > "$d/paths.json"
+          node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(x.cases!==1600)process.exit(1); console.log(x)' "$d/paths.json"
+          check_solver() {
+            local name="$1"; shift
+            timeout 60s z3 -smt2 "research/2026-12/$name.smt2" > "$d/$name.out" 2> "$d/$name.err"
+            test ! -s "$d/$name.err"
+            printf '%s\n' "$@" > "$d/$name.expected"
+            diff -u "$d/$name.expected" "$d/$name.out"
+            cat "$d/$name.out"
+          }
+          check_solver admission-cancel-order unsat unsat unsat unsat sat sat
+          check_solver two-ticket-induction unsat unsat unsat sat sat
+          git diff --exit-code HEAD --
+          echo RESEARCH_MODEL_ONLY_PASS

@@ -514,9 +514,19 @@ pub fn decode_op(value: &Json, at: &str) -> Result<WireOp, WireError> {
                 }
             },
         },
+        "ReadThrough" => Op::ReadThrough {
+            owner: f.u32("owner")?,
+            loan: f.u32("loan")?,
+        },
         "WriteThrough" => Op::WriteThrough {
             owner: f.u32("owner")?,
             loan: f.u32("loan")?,
+        },
+        "CopyThrough" => Op::CopyThrough {
+            owner: f.u32("owner")?,
+            loan: f.u32("loan")?,
+            into: f.u32("into")?,
+            detached_proven: f.bool("detachedProven")?,
         },
         "EndBorrow" => Op::EndBorrow {
             loan: f.u32("loan")?,
@@ -578,6 +588,14 @@ pub fn decode_op(value: &Json, at: &str) -> Result<WireOp, WireError> {
         "ActorSendAbort" => Op::ActorSendAbort {
             ticket: f.u32("ticket")?,
         },
+        "ActorSendCommitOwned" => Op::ActorSendCommitOwned {
+            owner: f.u32("owner")?,
+            ticket: f.u32("ticket")?,
+        },
+        "ActorSendAbortOwned" => Op::ActorSendAbortOwned {
+            owner: f.u32("owner")?,
+            ticket: f.u32("ticket")?,
+        },
         "ActorSendMove" => Op::ActorSendMove {
             owner: f.u32("owner")?,
         },
@@ -636,10 +654,27 @@ pub fn encode_op(op: &Op) -> Json {
                 }),
             ),
         ],
+        Op::ReadThrough { owner, loan } => vec![
+            ("op", s("ReadThrough")),
+            ("owner", n(owner)),
+            ("loan", n(loan)),
+        ],
         Op::WriteThrough { owner, loan } => vec![
             ("op", s("WriteThrough")),
             ("owner", n(owner)),
             ("loan", n(loan)),
+        ],
+        Op::CopyThrough {
+            owner,
+            loan,
+            into,
+            detached_proven,
+        } => vec![
+            ("op", s("CopyThrough")),
+            ("owner", n(owner)),
+            ("loan", n(loan)),
+            ("into", n(into)),
+            ("detachedProven", b(detached_proven)),
         ],
         Op::EndBorrow { loan } => vec![("op", s("EndBorrow")), ("loan", n(loan))],
         Op::Move { from, into } => vec![("op", s("Move")), ("from", n(from)), ("into", n(into))],
@@ -705,6 +740,16 @@ pub fn encode_op(op: &Op) -> Json {
             vec![("op", s("ActorSendCommit")), ("ticket", n(ticket))]
         }
         Op::ActorSendAbort { ticket } => vec![("op", s("ActorSendAbort")), ("ticket", n(ticket))],
+        Op::ActorSendCommitOwned { owner, ticket } => vec![
+            ("op", s("ActorSendCommitOwned")),
+            ("owner", n(owner)),
+            ("ticket", n(ticket)),
+        ],
+        Op::ActorSendAbortOwned { owner, ticket } => vec![
+            ("op", s("ActorSendAbortOwned")),
+            ("owner", n(owner)),
+            ("ticket", n(ticket)),
+        ],
         Op::ActorSendMove { owner } => vec![("op", s("ActorSendMove")), ("owner", n(owner))],
         Op::ActorSendCopy { owner } => vec![("op", s("ActorSendCopy")), ("owner", n(owner))],
         Op::PublishFrozen {
@@ -883,7 +928,7 @@ pub fn decode_mir(value: &Json, at: &str) -> Result<WireMir, WireError> {
                         ));
                     }
                     unsupported.push((id, instruction_id, kind));
-                    // Placeholder never reaches the checker: see `unsupported`.
+                    // MIR envelope validation rejects this effect before lowering.
                     Op::Return
                 }
             };

@@ -67,7 +67,7 @@ pub enum MirError {
     Unsafe(Diagnostic),
 }
 
-fn is_hex(value: &str, expected_len: usize) -> bool {
+pub(crate) fn is_hex(value: &str, expected_len: usize) -> bool {
     value.len() == expected_len && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -79,6 +79,8 @@ pub fn expected_effect(op: &Op) -> Effect {
         | Op::ActorSendPrepare { .. }
         | Op::ActorSendCommit { .. }
         | Op::ActorSendAbort { .. }
+        | Op::ActorSendCommitOwned { .. }
+        | Op::ActorSendAbortOwned { .. }
         | Op::ActorSendMove { .. }
         | Op::ActorSendCopy { .. }
         | Op::PublishFrozen { .. }
@@ -94,6 +96,12 @@ pub fn expected_effect(op: &Op) -> Effect {
 /// source-to-MIR-to-machine-code completeness.
 pub fn verify_mir(function: &MirFunction) -> Result<Proof, MirError> {
     return verify(&validate_and_lower(function)?).map_err(MirError::Unsafe);
+}
+
+/// Verify a complete submitted MIR inventory under the paired-send profile.
+/// Source-to-MIR completeness and actual runtime settlement remain separate.
+pub fn verify_mir_paired_sends_v1(function: &MirFunction) -> Result<Proof, MirError> {
+    crate::verify_paired_sends_v1(&validate_and_lower(function)?).map_err(MirError::Unsafe)
 }
 
 /// Validate the complete MIR inventory before observing the verified CFG.
@@ -148,6 +156,7 @@ fn validate_and_lower(function: &MirFunction) -> Result<Program, MirError> {
         }
     }
     let mut observed = BTreeSet::new();
+    let mut unsupported = false;
     let mut total = 0usize;
     let mut blocks = Vec::with_capacity(function.blocks.len());
     for block in &function.blocks {
@@ -164,9 +173,8 @@ fn validate_and_lower(function: &MirFunction) -> Result<Program, MirError> {
                 return Err(MirError::Invalid("E_MIR_DUPLICATE_OR_MISSING_ID"));
             }
             if instruction.effect == Effect::Unsupported {
-                return Err(MirError::Invalid("E_MIR_UNSUPPORTED_EFFECT"));
-            }
-            if instruction.effect != expected_effect(&instruction.operation) {
+                unsupported = true;
+            } else if instruction.effect != expected_effect(&instruction.operation) {
                 return Err(MirError::Invalid("E_MIR_EFFECT_MISMATCH"));
             }
             ops.push(instruction.operation.clone());
@@ -179,6 +187,9 @@ fn validate_and_lower(function: &MirFunction) -> Result<Program, MirError> {
     }
     if expected != observed {
         return Err(MirError::Invalid("E_MIR_INCOMPLETE_INVENTORY"));
+    }
+    if unsupported {
+        return Err(MirError::Invalid("E_MIR_UNSUPPORTED_EFFECT"));
     }
     return Ok(Program {
         entry: function.entry,

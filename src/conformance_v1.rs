@@ -15,9 +15,14 @@
 //! guest execution or certification: a model-level AGREE says the backend's
 //! exported graph and verdict are consistent, not that its codegen is safe.
 
+use crate::drop_plan_v1;
+use crate::hybrid_v1::{self, Engine};
 use crate::mir_v1::{self, MirError};
 use crate::wire_v1::{self, Fields, Json, WireError, WireGraph, WireMir, UNSUPPORTED_EFFECT};
 use crate::{verify, Diagnostic, Proof};
+
+mod report_inventory;
+pub use report_inventory::ReportInventory;
 
 pub const GRAPH_CASES_SCHEMA: &str = "atto-borrow-graph-cases-v1";
 /// Older vendored copies in each backend repository use this schema name.
@@ -111,6 +116,12 @@ pub const REGISTRY: &[CodeInfo] = &[
     semantic("E_BORROW_CONFLICT", &["E_BORROW", "E_SHARE_ALIAS"]),
     semantic("E_MUT_LOAN_REQUIRED", &["E_BORROW", "E_MUTABILITY"]),
     semantic("E_LOAN_ESCAPE", &["E_BORROW", "E_LIFETIME"]),
+    // CopyThrough (ownership-bang verifier): a copy through a loan needs a
+    // detached-value proof, else it duplicates a borrowed capability.
+    semantic(
+        "E_DETACHED_COPY_PROOF_REQUIRED",
+        &["E_LIFETIME", "E_BORROW"],
+    ),
     semantic("E_SUSPEND_WITH_LIVE_LOAN", &["E_LOAN_SUSPEND"]),
     // Freeze / share / weak / pin.
     semantic("E_FROZEN_WRITE", &["E_SHARED_MUTATION"]),
@@ -149,6 +160,7 @@ pub const REGISTRY: &[CodeInfo] = &[
     of("E_LOAN_ID_REUSED", CodeClass::Adapter),
     of("E_LOAN_ID_ZERO", CodeClass::Adapter),
     of("E_UNKNOWN_LOAN", CodeClass::Adapter),
+    of("E_LOAN_NOT_ACTIVE_OR_WRONG_OWNER", CodeClass::Adapter),
     of("E_REGION_DEF_REUSED", CodeClass::Adapter),
     of("E_REGION_ID_ZERO", CodeClass::Adapter),
     of("E_WEAK_DEF_REUSED", CodeClass::Adapter),
@@ -159,6 +171,8 @@ pub const REGISTRY: &[CodeInfo] = &[
     of("E_SEND_TICKET_ID_ZERO", CodeClass::Adapter),
     of("E_SEND_TICKET_REUSED", CodeClass::Adapter),
     of("E_UNKNOWN_ACTOR_SEND_TICKET", CodeClass::Adapter),
+    of("E_CHANNEL_SEND_OWNER_MISMATCH", CodeClass::Adapter),
+    of("E_CHANNEL_SEND_PAIRED_REQUIRED", CodeClass::Adapter),
     // MIR V1 envelope.
     of("E_MIR_VERSION", CodeClass::Adapter),
     of("E_MIR_PRODUCER", CodeClass::Adapter),
@@ -307,22 +321,142 @@ pub fn verdict_for_graph(graph: &WireGraph) -> Verdict {
 }
 
 pub fn verdict_for_mir(mir: &WireMir) -> Verdict {
-    if let Some((block, _instruction, _kind)) = mir.unsupported.first() {
-        return Verdict::Reject {
-            code: UNSUPPORTED_EFFECT.to_string(),
-            block: Some(*block),
-            operation: None,
-        };
-    }
-    return match mir_v1::verify_mir(&mir.function) {
-        Ok(proof) => Verdict::Accept(proof),
-        Err(MirError::Unsafe(diagnostic)) => Verdict::from_diagnostic(diagnostic),
-        Err(MirError::Invalid(code)) => Verdict::Reject {
-            code: code.to_string(),
+    return mir_verdict(mir, mir_v1::verify_mir(&mir.function));
+}
+
+/// Strict paired settlement has no hybrid fallback. Unsupported wire
+/// effects and incomplete envelopes are rejected exactly as in V0.
+pub fn verdict_for_mir_paired_sends_v1(mir: &WireMir) -> Verdict {
+    return mir_verdict(mir, mir_v1::verify_mir_paired_sends_v1(&mir.function));
+}
+
+fn mir_verdict(mir: &WireMir, result: Result<Proof, MirError>) -> Verdict {
+    return match result {
+        Ok(proof) if mir.unsupported.is_empty() => Verdict::Accept(proof),
+        Ok(_) => Verdict::Reject {
+            code: "E_MIR_EFFECT_MISMATCH".to_string(),
             block: None,
             operation: None,
         },
+        Err(MirError::Unsafe(diagnostic)) => Verdict::from_diagnostic(diagnostic),
+        Err(MirError::Invalid(code)) => Verdict::Reject {
+            code: code.to_string(),
+            block: if code == UNSUPPORTED_EFFECT {
+                mir.unsupported.first().map(|(block, _, _)| *block)
+            } else {
+                None
+            },
+            operation: None,
+        },
     };
+}
+
+/// Apply the hybrid step to a V0 verdict: only V0's join/cycle model limits
+/// are re-decided, and only when the whole graph lowers onto cyclic_v1.
+fn hybrid_step(v0: Verdict, program: impl FnOnce() -> Option<crate::Program>) -> (Verdict, Engine) {
+    let limited = v0.code().is_some_and(hybrid_v1::is_cfg_model_limit);
+    if !limited {
+        return (v0, Engine::V0);
+    }
+    let Some(program) = program() else {
+        return (v0, Engine::V0);
+    };
+    return match hybrid_v1::check(&program) {
+        None => (v0, Engine::V0),
+        Some(Ok(())) => (
+            Verdict::Accept(Proof {
+                cleanup_by_exit: Default::default(),
+            }),
+            Engine::CyclicV1,
+        ),
+        Some(Err(diagnostic)) => (Verdict::from_diagnostic(diagnostic), Engine::CyclicV1),
+    };
+}
+
+/// Canonical verdict for a source-free graph under `mode`.
+pub fn verdict_for_graph_with(graph: &WireGraph, mode: EngineMode) -> (Verdict, Engine) {
+    let v0 = verdict_for_graph(graph);
+    if mode == EngineMode::V0 {
+        return (v0, Engine::V0);
+    }
+    return hybrid_step(v0, || graph.to_program().ok());
+}
+
+/// Canonical verdict for a backend-exported MIR function under `mode`.
+/// The MIR envelope (inventory, effects, provenance shape) is always checked
+/// by V0's `verify_mir` first; the hybrid step only follows a V0 CFG limit.
+pub fn verdict_for_mir_with(mir: &WireMir, mode: EngineMode) -> (Verdict, Engine) {
+    let v0 = verdict_for_mir(mir);
+    if mode == EngineMode::V0 || !mir.unsupported.is_empty() {
+        return (v0, Engine::V0);
+    }
+    return hybrid_step(v0, || Some(program_of_mir(mir)));
+}
+
+/// The canonical ownership program carried by a MIR function.
+pub fn program_of_mir(mir: &WireMir) -> crate::Program {
+    return crate::Program {
+        entry: mir.function.entry,
+        blocks: mir
+            .function
+            .blocks
+            .iter()
+            .map(|block| crate::Block {
+                id: block.id,
+                operations: block
+                    .instructions
+                    .iter()
+                    .map(|i| i.operation.clone())
+                    .collect(),
+                successors: block.successors.clone(),
+            })
+            .collect(),
+    };
+}
+
+/// Zero-GC memory plan for a canonically ACCEPTED program (None otherwise
+/// or when the plan fails closed). See `drop_plan_v1`.
+pub fn memory_plan(verdict: &Verdict, program: &crate::Program) -> Option<drop_plan_v1::DropPlan> {
+    if !verdict.is_accept() {
+        return None;
+    }
+    return drop_plan_v1::plan(program).ok();
+}
+
+pub fn memory_json(plan: &drop_plan_v1::DropPlan) -> Json {
+    let ints = |set: &std::collections::BTreeSet<u32>| {
+        Json::Arr(set.iter().map(|&v| Json::Int(u64::from(v))).collect())
+    };
+    let exits = plan
+        .exit_drops
+        .iter()
+        .map(|(block, drops)| {
+            (
+                block.to_string(),
+                Json::Arr(
+                    drops
+                        .iter()
+                        .map(|d| {
+                            Json::Obj(vec![
+                                ("owner".to_string(), Json::Int(u64::from(d.owner))),
+                                ("flagged".to_string(), Json::Bool(d.flagged)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            )
+        })
+        .collect();
+    return Json::Obj(vec![
+        (
+            "strategy".to_string(),
+            Json::Str(plan.strategy.name().to_string()),
+        ),
+        ("exitDrops".to_string(), Json::Obj(exits)),
+        ("flaggedOwners".to_string(), ints(&plan.flagged_owners)),
+        ("transferred".to_string(), ints(&plan.transferred)),
+        ("sharedRegions".to_string(), ints(&plan.shared_regions)),
+    ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -338,9 +472,30 @@ pub struct GraphCase {
     pub graph: WireGraph,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EngineMode {
+    /// Strict V0 only: the L1 engine contract (exact V0 codes).
+    #[default]
+    V0,
+    /// V0, then cyclic_v1 past V0 join/cycle model limits (`hybrid_v1`).
+    Hybrid,
+}
+
+impl EngineMode {
+    pub fn parse(text: &str) -> Option<Self> {
+        return match text {
+            "v0" => Some(EngineMode::V0),
+            "hybrid" => Some(EngineMode::Hybrid),
+            _ => None,
+        };
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct GraphCorpus {
     pub schema: String,
+    /// Header `engine`: which canonical verdict the expectations describe.
+    pub engine: EngineMode,
     pub cases: Vec<GraphCase>,
 }
 
@@ -353,6 +508,13 @@ pub fn decode_graph_corpus(value: &Json) -> Result<GraphCorpus, WireError> {
             at: "schema".into(),
         });
     }
+    let engine = match f.opt_str("engine")? {
+        None => EngineMode::V0,
+        Some(text) => EngineMode::parse(text).ok_or_else(|| WireError {
+            message: "engine must be v0 or hybrid".into(),
+            at: "engine".into(),
+        })?,
+    };
     let mut cases: Vec<GraphCase> = Vec::new();
     for (index, case) in f.arr("cases")?.iter().enumerate() {
         let at = format!("cases[{index}]");
@@ -405,8 +567,13 @@ pub fn decode_graph_corpus(value: &Json) -> Result<GraphCorpus, WireError> {
         "evidence",
         "evidencePolicy",
         "note",
+        "engine",
     ])?;
-    return Ok(GraphCorpus { schema, cases });
+    return Ok(GraphCorpus {
+        schema,
+        engine,
+        cases,
+    });
 }
 
 #[derive(Clone, Debug)]
@@ -423,7 +590,7 @@ pub fn run_graph_corpus(corpus: &GraphCorpus) -> Vec<GraphCaseOutcome> {
         .cases
         .iter()
         .map(|case| {
-            let actual = verdict_for_graph(&case.graph);
+            let actual = verdict_for_graph_with(&case.graph, corpus.engine).0;
             let conforms = match (&actual, case.expect_accept) {
                 (Verdict::Accept(_), true) => true,
                 (Verdict::Reject { code, .. }, false) => case.diagnostic.as_deref() == Some(code),
@@ -503,6 +670,10 @@ pub enum GraphResultClass {
     Duplicate,
     /// The engine declared it cannot represent this case.
     Unsupported,
+    /// The case expects a canonical MODEL_LIMIT code (e.g. V0's join or
+    /// cycle limit) and the engine decided it differently. A more capable
+    /// engine is not wrong here; compare it with the hybrid corpus instead.
+    BeyondModel,
 }
 
 impl GraphResultClass {
@@ -515,6 +686,7 @@ impl GraphResultClass {
             GraphResultClass::UnknownCase => "UNKNOWN_CASE",
             GraphResultClass::Duplicate => "DUPLICATE",
             GraphResultClass::Unsupported => "UNSUPPORTED",
+            GraphResultClass::BeyondModel => "BEYOND_MODEL",
         };
     }
 
@@ -523,6 +695,7 @@ impl GraphResultClass {
         return match self {
             GraphResultClass::Conforms => false,
             GraphResultClass::Unsupported => require_full,
+            GraphResultClass::BeyondModel => false,
             _ => true,
         };
     }
@@ -547,8 +720,17 @@ pub fn compare_graph_results(
             out.push((result.case.clone(), GraphResultClass::UnknownCase));
             continue;
         };
+        let expects_model_limit = case
+            .diagnostic
+            .as_deref()
+            .and_then(code_info)
+            .is_some_and(|info| info.class == CodeClass::ModelLimit);
         let class = if result.unsupported {
             GraphResultClass::Unsupported
+        } else if expects_model_limit
+            && (result.accept || result.code.as_deref() != case.diagnostic.as_deref())
+        {
+            GraphResultClass::BeyondModel
         } else if case.expect_accept != result.accept {
             GraphResultClass::WrongVerdict
         } else if case.diagnostic != result.code {
@@ -604,6 +786,12 @@ pub fn decode_backend_record(value: &Json) -> Result<BackendRecord, WireError> {
         });
     }
     let compiler_git_sha = f.str("compilerGitSha")?.to_string();
+    if !mir_v1::is_hex(&compiler_git_sha, 40) {
+        return Err(WireError {
+            message: "expected a 40-digit hexadecimal Git commit SHA".into(),
+            at: f.path("compilerGitSha"),
+        });
+    }
     let source_path = f.str("sourcePath")?.to_string();
     let case = f.opt_str("case")?.map(str::to_string);
     let function = f.str("function")?.to_string();
@@ -630,7 +818,16 @@ pub fn decode_backend_record(value: &Json) -> Result<BackendRecord, WireError> {
     lf.finish_allowing(&["message"])?;
 
     let mir = match (f.opt("mir"), f.opt_str("mirUnavailable")?) {
-        (Some(mir), None) => Ok(wire_v1::decode_mir(mir, "mir")?),
+        (Some(mir), None) => {
+            let mir = wire_v1::decode_mir(mir, "mir")?;
+            if !compiler_git_sha.eq_ignore_ascii_case(&mir.function.producer.compiler_git_sha) {
+                return Err(WireError {
+                    message: "MIR producer SHA must match report compilerGitSha".into(),
+                    at: "mir.producer.compilerGitSha".into(),
+                });
+            }
+            Ok(mir)
+        }
         (None, Some(reason)) => Err(reason.to_string()),
         _ => {
             return Err(WireError {
@@ -711,6 +908,12 @@ impl CrossClass {
 }
 
 pub fn classify(local: &LocalVerdict, canonical: Option<&Verdict>) -> CrossClass {
+    let canonical_class = canonical
+        .and_then(Verdict::code)
+        .map(|code| code_info(code).map_or(CodeClass::Adapter, |info| info.class));
+    if canonical_class == Some(CodeClass::Adapter) {
+        return CrossClass::AdapterDefect;
+    }
     if !local.accept {
         let code = local.code.as_deref().unwrap_or_default();
         if !is_ownership_code(code) {
@@ -720,13 +923,11 @@ pub fn classify(local: &LocalVerdict, canonical: Option<&Verdict>) -> CrossClass
     let Some(canonical) = canonical else {
         return CrossClass::NotExported;
     };
-    let canonical_class = canonical
-        .code()
-        .map(|code| code_info(code).map_or(CodeClass::Adapter, |info| info.class));
-    match canonical_class {
-        Some(CodeClass::Adapter) => return CrossClass::AdapterDefect,
-        Some(CodeClass::ModelLimit | CodeClass::Budget) => return CrossClass::OutOfScope,
-        Some(CodeClass::Semantic) | None => {}
+    if matches!(
+        canonical_class,
+        Some(CodeClass::ModelLimit | CodeClass::Budget)
+    ) {
+        return CrossClass::OutOfScope;
     }
     return match (local.accept, canonical) {
         (true, Verdict::Accept(_)) => CrossClass::Agree,
@@ -742,8 +943,25 @@ pub fn classify(local: &LocalVerdict, canonical: Option<&Verdict>) -> CrossClass
     };
 }
 
+/// Cross-check one record with the hybrid canonical verdict (the default).
 pub fn cross_check(record: &BackendRecord) -> (Option<Verdict>, CrossClass) {
-    let canonical = record.mir.as_ref().ok().map(verdict_for_mir);
-    let class = classify(&record.local, canonical.as_ref());
+    let (canonical, class) = cross_check_with(record, EngineMode::Hybrid);
+    return (canonical.map(|(verdict, _)| verdict), class);
+}
+
+/// Cross-check one record, reporting which engine decided the verdict.
+pub fn cross_check_with(
+    record: &BackendRecord,
+    mode: EngineMode,
+) -> (Option<(Verdict, Engine)>, CrossClass) {
+    let canonical = record
+        .mir
+        .as_ref()
+        .ok()
+        .map(|mir| verdict_for_mir_with(mir, mode));
+    let class = classify(
+        &record.local,
+        canonical.as_ref().map(|(verdict, _)| verdict),
+    );
     return (canonical, class);
 }

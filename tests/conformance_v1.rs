@@ -248,7 +248,14 @@ fn every_op() -> Vec<Op> {
             loan: 3,
             kind: BorrowKind::Mutable,
         },
+        Op::ReadThrough { owner: 1, loan: 3 },
         Op::WriteThrough { owner: 1, loan: 3 },
+        Op::CopyThrough {
+            owner: 1,
+            loan: 3,
+            into: 7,
+            detached_proven: true,
+        },
         Op::EndBorrow { loan: 3 },
         Op::Move { from: 1, into: 2 },
         Op::Copy { from: 1, into: 2 },
@@ -287,6 +294,14 @@ fn every_op() -> Vec<Op> {
         },
         Op::ActorSendCommit { ticket: 6 },
         Op::ActorSendAbort { ticket: 6 },
+        Op::ActorSendCommitOwned {
+            owner: 1,
+            ticket: 6,
+        },
+        Op::ActorSendAbortOwned {
+            owner: 1,
+            ticket: 6,
+        },
         Op::ActorSendMove { owner: 1 },
         Op::ActorSendCopy { owner: 1 },
         Op::PublishFrozen {
@@ -306,7 +321,7 @@ fn every_op() -> Vec<Op> {
 fn every_op_round_trips_through_the_wire_format() {
     let ops = every_op();
     // Keep this list exhaustive: a new Op variant must be added here.
-    assert_eq!(ops.len(), 28);
+    assert_eq!(ops.len(), 32);
     for op in ops {
         let text = write_json(&encode_op(&op));
         let decoded = decode_op(&parse_json(&text).unwrap(), "op").unwrap();
@@ -375,6 +390,15 @@ fn unknown_effect_requires_unsupported_tag_and_always_rejects() {
     let decoded = decode_mir(&parse_json(&json).unwrap(), "").unwrap();
     let verdict = conformance_v1::verdict_for_mir(&decoded);
     assert_eq!(verdict.code(), Some("E_MIR_UNSUPPORTED_EFFECT"));
+    let missing_inventory = json.replacen(
+        r#""expectedInstructionIds":[1,2]"#,
+        r#""expectedInstructionIds":[1]"#,
+        1,
+    );
+    assert_ne!(missing_inventory, json);
+    let decoded = decode_mir(&parse_json(&missing_inventory).unwrap(), "").unwrap();
+    let verdict = conformance_v1::verdict_for_mir(&decoded);
+    assert_eq!(verdict.code(), Some("E_MIR_INCOMPLETE_INVENTORY"));
     let mistagged = json.replacen(r#""effect":"Unsupported""#, r#""effect":"Control""#, 1);
     assert!(decode_mir(&parse_json(&mistagged).unwrap(), "").is_err());
 }
@@ -450,6 +474,11 @@ fn classification_matrix() {
         ),
         (
             local(true, None),
+            Some(&owner_reuse),
+            CrossClass::AdapterDefect,
+        ),
+        (
+            local(false, Some("E_SYNTAX")),
             Some(&owner_reuse),
             CrossClass::AdapterDefect,
         ),
@@ -552,11 +581,134 @@ fn example_report_classifies_as_documented() {
 
 #[test]
 fn backend_record_requires_exactly_one_of_mir_or_reason() {
-    let base = r#"{"schema":"atto-borrow-backend-report-v1","backend":"java","compilerGitSha":"x","sourcePath":"a.atto","case":null,"function":"main","local":{"verdict":"accept","code":null}"#;
+    let base = r#"{"schema":"atto-borrow-backend-report-v1","backend":"java","compilerGitSha":"0000000000000000000000000000000000000000","sourcePath":"a.atto","case":null,"function":"main","local":{"verdict":"accept","code":null}"#;
+    let valid = format!(r#"{base},"mirUnavailable":"r"}}"#);
+    assert!(decode_backend_record(&parse_json(&valid).unwrap()).is_ok());
     assert!(decode_backend_record(&parse_json(&format!("{base}}}")).unwrap()).is_err());
     let both = format!(r#"{base},"mir":{{}},"mirUnavailable":"r"}}"#);
     assert!(decode_backend_record(&parse_json(&both).unwrap()).is_err());
     let unknown_backend = base.replace("\"java\"", "\"cobol\"");
     let line = format!(r#"{unknown_backend},"mirUnavailable":"r"}}"#);
     assert!(decode_backend_record(&parse_json(&line).unwrap()).is_err());
+}
+
+#[test]
+fn backend_record_requires_consistent_compiler_sha() {
+    let line = EXAMPLE_REPORT.lines().next().unwrap();
+    for (replacement, field) in [
+        ("not-a-sha", "compilerGitSha"),
+        (
+            "1111111111111111111111111111111111111111",
+            "mir.producer.compilerGitSha",
+        ),
+    ] {
+        let changed = line.replacen("0000000000000000000000000000000000000000", replacement, 1);
+        let result = decode_backend_record(&parse_json(&changed).unwrap());
+        assert_eq!(result.unwrap_err().at, field);
+    }
+}
+
+#[test]
+fn cross_check_rejects_empty_report() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_atto-borrow-conform"))
+        .args(["cross-check", "-", "--require-mir"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no function records"));
+}
+
+#[test]
+fn release_cross_check_requires_a_decision_for_every_record() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let run = |records: &str, flags: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_atto-borrow-conform"))
+            .args(["cross-check", "-"])
+            .args(flags)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(records.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let examples: Vec<_> = EXAMPLE_REPORT.lines().collect();
+    let agreement = examples[..2].join("\n");
+    let strict = ["--require-agreement"];
+    let output = run(&agreement, &strict);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("\"requireAgreement\":true"));
+
+    for (line, class) in [
+        (examples[2], "BACKEND_PERMISSIVE"),
+        (examples[3], "NOT_EXPORTED"),
+        (examples[4], "NON_OWNERSHIP_REJECT"),
+    ] {
+        let report = format!("{agreement}\n{line}");
+        let output = run(&report, &strict);
+        assert_eq!(output.status.code(), Some(1), "{class}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(&format!("\"class\":\"{class}\"")));
+    }
+
+    let mut cycle = straight(vec![init(1)]);
+    cycle.blocks[0].successors.push(0);
+    let mir = mir_from_program(&cycle, producer());
+    let Json::Obj(mut record) = parse_json(examples[1]).unwrap() else {
+        panic!("example is a report record");
+    };
+    for (key, value) in &mut record {
+        match key.as_str() {
+            "mir" => *value = encode_mir(&mir),
+            "compilerGitSha" => *value = Json::Str(producer().compiler_git_sha),
+            _ => {}
+        }
+    }
+    let report = write_json(&Json::Obj(record));
+    assert!(run(&report, &["--engine", "v0", "--require-mir"])
+        .status
+        .success());
+    let output = run(&report, &["--engine", "v0", "--require-agreement"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("\"class\":\"OUT_OF_SCOPE\""));
+
+    let output = run(&agreement, &["--allow-stricter", "--require-agreement"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("conflicts with --allow-stricter"));
+}
+
+#[test]
+fn engines_beyond_a_canonical_model_limit_are_not_failures() {
+    let corpus = decode_graph_corpus(&parse_json(CORPUS).unwrap()).unwrap();
+    let line = |case: &str, verdict: &str, code: &str| {
+        decode_graph_result(
+            &parse_json(&format!(
+                r#"{{"schema":"atto-borrow-graph-results-v1","backend":"llvm","case":"{case}","verdict":"{verdict}","code":{code}}}"#
+            ))
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    // C18 expects V0's E_CFG_JOIN_UNPROVEN; a join-capable engine accepts it.
+    let results = vec![
+        line("C18", "accept", "null"),
+        line("C19", "reject", r#""E_USE_AFTER_MOVE_OR_DROP""#),
+        line("C03", "accept", "null"),
+    ];
+    let classes = compare_graph_results(&corpus, &results);
+    let get = |id: &str| classes.iter().find(|(c, _)| c == id).unwrap().1.clone();
+    assert_eq!(get("C18"), GraphResultClass::BeyondModel);
+    assert_eq!(get("C19"), GraphResultClass::BeyondModel);
+    assert!(!GraphResultClass::BeyondModel.fails(true));
+    // Ordinary semantic cases are still exact.
+    assert_eq!(get("C03"), GraphResultClass::WrongVerdict);
 }
