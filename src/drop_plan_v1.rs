@@ -123,7 +123,14 @@ fn introduce(facts: &mut Facts, owner: OwnerId, is_copy: bool) {
     }
 }
 
-fn apply(op: &Op, state: &mut State, facts: &mut Facts) {
+fn apply(op: &Op, state: &mut State, facts: &mut Facts) -> Result<(), &'static str> {
+    if let Op::ActorSendCommitOwned { owner, ticket } | Op::ActorSendAbortOwned { owner, ticket } =
+        *op
+    {
+        if state.pending_may.get(&ticket) != Some(&owner) || !state.pending_must.contains(&ticket) {
+            return Err("E_CHANNEL_SEND_OWNER_MISMATCH");
+        }
+    }
     match *op {
         Op::Init { owner, traits } => {
             introduce(facts, owner, traits.is_copy);
@@ -168,13 +175,13 @@ fn apply(op: &Op, state: &mut State, facts: &mut Facts) {
             state.pending_may.insert(ticket, owner);
             state.pending_must.insert(ticket);
         }
-        Op::ActorSendCommit { ticket } => {
+        Op::ActorSendCommit { ticket } | Op::ActorSendCommitOwned { ticket, .. } => {
             if let Some(owner) = state.pending_may.remove(&ticket) {
                 facts.transferred.insert(owner);
             }
             state.pending_must.remove(&ticket);
         }
-        Op::ActorSendAbort { ticket } => {
+        Op::ActorSendAbort { ticket } | Op::ActorSendAbortOwned { ticket, .. } => {
             let definitely = state.pending_must.remove(&ticket);
             if let Some(owner) = state.pending_may.remove(&ticket) {
                 state.may.insert(owner);
@@ -210,6 +217,7 @@ fn apply(op: &Op, state: &mut State, facts: &mut Facts) {
         | Op::ActorSendCopy { .. }
         | Op::Return => {}
     }
+    Ok(())
 }
 
 // The V0 proof preserves acquisition stamps across moves, freeze and
@@ -406,7 +414,7 @@ pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
         }
         let mut state = incoming[i].clone().expect("queued blocks have a state");
         for op in &block.operations {
-            apply(op, &mut state, &mut facts);
+            apply(op, &mut state, &mut facts)?;
         }
         outgoing[i] = Some(state.clone());
         for succ in &block.successors {
