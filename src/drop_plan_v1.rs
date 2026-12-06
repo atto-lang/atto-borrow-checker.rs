@@ -18,8 +18,8 @@
 //! joins and loops (unlike V0's straight-line `cleanup_by_exit` proposal):
 //! - MAY-owned: owned on at least one path; MUST-owned: owned on every path.
 //! - At each exit block, MUST-owned heap owners get an unconditional drop and
-//!   MAY-but-not-MUST owners get a flag-guarded drop, in reverse introduction
-//!   order. Copy owners hold no heap storage and are never dropped.
+//!   MAY-but-not-MUST owners get a flag-guarded drop, in reverse acquisition
+//!   order when a common static precedence exists. Copy owners hold no heap storage and are never dropped.
 //! - Ownership handed to a task or actor (`TaskCaptureMove`, `ActorSendMove`,
 //!   committed `ActorSendPrepare`) is transferred: the receiver's own plan
 //!   releases it.
@@ -65,7 +65,7 @@ pub struct ExitDrop {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DropPlan {
-    /// Drops per exit block, in release order (reverse introduction).
+    /// Drops per exit block, in release order (reverse acquisition).
     pub exit_drops: BTreeMap<BlockId, Vec<ExitDrop>>,
     /// Owners that need a runtime drop flag.
     pub flagged_owners: BTreeSet<OwnerId>,
@@ -113,15 +113,11 @@ impl State {
 #[derive(Default)]
 struct Facts {
     copy: BTreeSet<OwnerId>,
-    introduced: Vec<OwnerId>,
     transferred: BTreeSet<OwnerId>,
     regions: BTreeSet<SharedRegionId>,
 }
 
 fn introduce(facts: &mut Facts, owner: OwnerId, is_copy: bool) {
-    if !facts.introduced.contains(&owner) {
-        facts.introduced.push(owner);
-    }
     if is_copy {
         facts.copy.insert(owner);
     }
@@ -224,9 +220,152 @@ fn apply(op: &Op, state: &mut State, facts: &mut Facts) -> Result<(), &'static s
     Ok(())
 }
 
+// The V0 proof preserves acquisition stamps across moves, freeze and
+// escrow abort. For the hybrid root-only subset, independently explore
+// ordered owner lists, not worklist discovery order. A finite fixed point
+// covers all syntactic paths within this bounded abstraction.
+fn hybrid_exit_orders(
+    program: &Program,
+    index: &BTreeMap<BlockId, usize>,
+    entry: usize,
+    copies: &BTreeSet<OwnerId>,
+) -> Result<BTreeMap<BlockId, Vec<OwnerId>>, &'static str> {
+    const MAX_ORDER_STATES: usize = 8192;
+    let mut seen = BTreeSet::new();
+    let mut queue = VecDeque::from([(entry, Vec::<OwnerId>::new())]);
+    seen.insert((entry, Vec::<OwnerId>::new()));
+    let mut exits = BTreeMap::<BlockId, BTreeSet<Vec<OwnerId>>>::new();
+    let mut work = 0usize;
+    while let Some((i, mut live)) = queue.pop_front() {
+        let block = &program.blocks[i];
+        for op in &block.operations {
+            work = work.saturating_add(1 + live.len());
+            if work > MAX_WORK {
+                return Err("E_DROP_ORDER_BUDGET");
+            }
+            match *op {
+                Op::Init { owner, .. } | Op::Copy { into: owner, .. } => {
+                    if live.contains(&owner) || live.len() >= crate::MAX_OWNERS {
+                        return Err("E_DROP_ORDER_STATE");
+                    }
+                    live.push(owner);
+                }
+                Op::Move { from, into } => {
+                    if live.contains(&into) {
+                        return Err("E_DROP_ORDER_STATE");
+                    }
+                    let position = live
+                        .iter()
+                        .position(|&o| o == from)
+                        .ok_or("E_DROP_ORDER_STATE")?;
+                    live[position] = into; // same acquisition, different owner
+                }
+                Op::Drop { owner }
+                | Op::TaskCaptureMove { owner }
+                | Op::ActorSendMove { owner } => {
+                    let position = live
+                        .iter()
+                        .position(|&o| o == owner)
+                        .ok_or("E_DROP_ORDER_STATE")?;
+                    live.remove(position);
+                }
+                Op::Read { .. }
+                | Op::Write { .. }
+                | Op::Borrow { .. }
+                | Op::ReadThrough { .. }
+                | Op::WriteThrough { .. }
+                | Op::EndBorrow { .. }
+                | Op::Suspend
+                | Op::Return => {}
+                _ => return Err("E_DROP_ORDER_UNSUPPORTED"),
+            }
+        }
+        if block.successors.is_empty() {
+            live.retain(|o| !copies.contains(o));
+            exits.entry(block.id).or_default().insert(live);
+        } else {
+            for successor in &block.successors {
+                work = work.saturating_add(1 + live.len());
+                if work > MAX_WORK {
+                    return Err("E_DROP_ORDER_BUDGET");
+                }
+                let key = (index[successor], live.clone());
+                if !seen.contains(&key) {
+                    if seen.len() >= MAX_ORDER_STATES {
+                        return Err("E_DROP_ORDER_BUDGET");
+                    }
+                    seen.insert(key.clone());
+                    queue.push_back(key);
+                }
+            }
+        }
+    }
+    let mut result = BTreeMap::new();
+    for (exit, paths) in exits {
+        result.insert(exit, static_exit_order(&paths)?);
+    }
+    Ok(result)
+}
+
+// Each adjacent pair in each filtered path imposes a destruction precedence.
+// A topological ordering satisfies every path; a cycle requires a richer
+// path-sensitive cleanup plan, which v1 cannot express. Ties are stable.
+fn static_exit_order(paths: &BTreeSet<Vec<OwnerId>>) -> Result<Vec<OwnerId>, &'static str> {
+    let mut degrees = BTreeMap::<OwnerId, usize>::new();
+    let mut edges = BTreeMap::<OwnerId, BTreeSet<OwnerId>>::new();
+    for path in paths {
+        for &owner in path {
+            degrees.entry(owner).or_default();
+        }
+        for pair in path.windows(2) {
+            let (older, newer) = (pair[0], pair[1]);
+            if edges.entry(newer).or_default().insert(older) {
+                *degrees.entry(older).or_default() += 1;
+            }
+        }
+    }
+    let mut ready: BTreeSet<_> = degrees
+        .iter()
+        .filter_map(|(&owner, &degree)| (degree == 0).then_some(owner))
+        .collect();
+    let mut order = Vec::new();
+    while let Some(owner) = ready.pop_last() {
+        order.push(owner);
+        if let Some(next) = edges.get(&owner) {
+            for dest in next {
+                let degree = degrees.get_mut(dest).expect("indexed precedence");
+                *degree -= 1;
+                if *degree == 0 {
+                    ready.insert(*dest);
+                }
+            }
+        }
+    }
+    if order.len() != degrees.len() {
+        return Err("E_DROP_ORDER_PATH_DEPENDENT");
+    }
+    Ok(order)
+}
+
 /// Compute the drop plan of an ownership-safe graph. Fails closed on
 /// malformed CFGs (unknown entry or successor) and on analysis budgets.
 pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
+    // Bound direct callers before building the index or traversing edges.
+    if program.blocks.is_empty() || program.blocks.len() > crate::MAX_BLOCKS {
+        return Err("E_CFG_BUDGET");
+    }
+    let mut edges = 0usize;
+    let mut operations = 0usize;
+    for block in &program.blocks {
+        edges = edges.saturating_add(block.successors.len());
+        operations = operations.saturating_add(block.operations.len());
+        if edges > crate::MAX_EDGES
+            || operations > crate::MAX_OPERATIONS
+            || block.operations.len() > crate::MAX_OPERATIONS_PER_BLOCK
+        {
+            return Err("E_CFG_BUDGET");
+        }
+    }
     let index: BTreeMap<BlockId, usize> = program
         .blocks
         .iter()
@@ -244,6 +383,19 @@ pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
             return Err("E_CFG_EDGE");
         }
     }
+
+    // Never construct an executable cleanup proposal from an unsafe graph.
+    let v0 = match crate::verify(program) {
+        Ok(proof) => Some(proof),
+        Err(error) if crate::hybrid_v1::is_cfg_model_limit(error.code) => {
+            match crate::hybrid_v1::check(program) {
+                Some(Ok(())) => None,
+                Some(Err(error)) => return Err(error.code),
+                None => return Err("E_DROP_ORDER_UNSUPPORTED"),
+            }
+        }
+        Err(error) => return Err(error.code),
+    };
 
     let mut facts = Facts::default();
     let mut incoming: Vec<Option<State>> = vec![None; program.blocks.len()];
@@ -281,6 +433,18 @@ pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
         }
     }
 
+    let orders = if let Some(proof) = v0 {
+        proof
+            .cleanup_by_exit
+            .into_iter()
+            .map(|(exit, mut owners)| {
+                owners.retain(|owner| !facts.copy.contains(owner));
+                (exit, owners)
+            })
+            .collect()
+    } else {
+        hybrid_exit_orders(program, &index, entry, &facts.copy)?
+    };
     let mut exit_drops = BTreeMap::new();
     let mut flagged_owners = BTreeSet::new();
     for (i, block) in program.blocks.iter().enumerate() {
@@ -289,10 +453,17 @@ pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
         }
         let Some(state) = &outgoing[i] else { continue }; // unreachable exit
         let mut drops = Vec::new();
-        for &owner in facts.introduced.iter().rev() {
-            if facts.copy.contains(&owner) || !state.may.contains(&owner) {
-                continue;
-            }
+        let order = orders.get(&block.id).ok_or("E_DROP_ORDER_STATE")?;
+        let expected: BTreeSet<_> = state
+            .may
+            .iter()
+            .copied()
+            .filter(|owner| !facts.copy.contains(owner))
+            .collect();
+        if order.iter().copied().collect::<BTreeSet<_>>() != expected {
+            return Err("E_DROP_ORDER_STATE");
+        }
+        for &owner in order {
             let flagged = !state.must.contains(&owner);
             if flagged {
                 flagged_owners.insert(owner);
@@ -315,4 +486,24 @@ pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
         shared_regions: facts.regions,
         strategy,
     });
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn opposite_acquisition_orders_cannot_be_fixed_by_drop_flags() {
+        let paths = BTreeSet::from([vec![1, 2], vec![2, 1]]);
+        assert_eq!(
+            static_exit_order(&paths),
+            Err("E_DROP_ORDER_PATH_DEPENDENT")
+        );
+    }
+
+    #[test]
+    fn compatible_partial_orders_have_a_common_cleanup_order() {
+        let paths = BTreeSet::from([vec![1, 2], vec![2, 3], vec![1, 3]]);
+        assert_eq!(static_exit_order(&paths), Ok(vec![3, 2, 1]));
+    }
 }

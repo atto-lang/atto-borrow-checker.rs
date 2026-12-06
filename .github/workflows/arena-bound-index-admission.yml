@@ -1,0 +1,38 @@
+name: Arena bound index loan admission
+on:
+  pull_request:
+    paths:
+      - 'src/cyclic_v1.rs'
+      - 'src/actor_arena_ref32_v1.rs'
+      - 'src/index_loan_ranges_v1.rs'
+      - 'src/lib.rs'
+      - 'verification/formal/arena-bound-index-admission.smt2'
+      - '.github/workflows/arena-bound-index-admission.yml'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - run: |
+          set -euo pipefail
+          cargo test --locked --lib arena_bound_index_tests -- --nocapture | tee "$RUNNER_TEMP/arena.log"
+          grep -Fx 'ARENA_BOUND_INDEX_PASS cases=1152 admitted=1' "$RUNNER_TEMP/arena.log"
+          grep -F 'test result: ok. 3 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/arena.log"
+          cargo test --locked --lib
+          cargo test --locked --release --lib arena_bound_index_tests -- --nocapture
+      - run: |
+          if ! command -v z3; then sudo apt-get update -qq && sudo apt-get install -y z3; fi
+          z3 --version
+          actual="$(z3 -T:30 verification/formal/arena-bound-index-admission.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"

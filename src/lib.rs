@@ -13,6 +13,7 @@ pub mod actor_arena_ref32_v1;
 /// Independent model: no guest runtime or authenticated EOF capability.
 pub mod actor_protocol_v1;
 pub mod actor_ref32_guarded_v1;
+pub mod actor_ref32_v1;
 /// Independent bounded source-derived diamond CFG verifier.
 pub mod actor_source_cfg_v1;
 /// Strict standalone verifier of restricted source-bound actor guard event reports.
@@ -20,13 +21,17 @@ pub mod actor_source_mir_v0;
 pub mod actor_stack_arena_v1;
 pub mod actor_state_guard_v1;
 pub mod actor_state_runtime_v1;
+pub mod atto_compiler_cfg_bridge_v1;
 pub mod checked_handle_cfg;
 pub mod checked_handle_v1;
+/// Checked layout geometry only; does not authorize dynamic index loans.
+pub mod index_loan_ranges_v1;
 /// Named lt! a binders and inferred lexical argument-borrow region checks.
 /// Separate V1 type model; not a replacement for full MIR lifetime lowering.
 pub mod lifetime_v1;
 pub mod mir_lifetime_census_v1;
 pub mod polonius_facts_v1;
+pub mod polonius_ssa_v1;
 /// Real host-side Arc/Weak, immutable graph, and Pin<Box<T>> safety model.
 /// Native guest admission still requires independently verified compiler IR.
 pub mod runtime_capabilities_v1;
@@ -957,6 +962,7 @@ fn verify_internal(
                 Op::Move { into, .. }
                 | Op::Copy { into, .. }
                 | Op::DeepCopy { into, .. }
+                | Op::CopyThrough { into, .. }
                 | Op::Freeze { into, .. } => Some(*into),
                 _ => None,
             };

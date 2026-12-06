@@ -326,3 +326,167 @@ fn deep_copy_retains_source_traits_and_noncopy_cleanup() {
     let p = plan(&program).unwrap();
     assert_eq!(p.exit_drops[&0], drops(&[(4, false), (2, false)]));
 }
+
+#[test]
+fn move_preserves_original_resource_acquisition_order() {
+    let program = straight(vec![
+        init(1, false, false),
+        init(2, false, false),
+        Op::Move { from: 1, into: 3 },
+        Op::Return,
+    ]);
+    assert_eq!(verify(&program).unwrap().cleanup_by_exit[&0], [2, 3]);
+    assert_eq!(
+        plan(&program).unwrap().exit_drops[&0],
+        drops(&[(2, false), (3, false)])
+    );
+}
+
+#[test]
+fn uneven_branch_lengths_do_not_reverse_acquisition_precedence() {
+    let mut program = Program {
+        entry: 0,
+        blocks: vec![
+            block(0, vec![], vec![1, 2]),
+            block(1, vec![], vec![4]),
+            block(2, vec![], vec![3]),
+            block(3, vec![init(1, false, false)], vec![4]),
+            block(4, vec![init(2, false, false)], vec![5]),
+            block(5, vec![Op::Return], vec![]),
+        ],
+    };
+    assert!(matches!(
+        atto_borrow_checker::hybrid_v1::check(&program),
+        Some(Ok(()))
+    ));
+    let expected = plan(&program).unwrap();
+    assert_eq!(expected.exit_drops[&5], drops(&[(2, false), (1, true)]));
+    program.blocks.reverse();
+    for b in &mut program.blocks {
+        b.successors.reverse();
+    }
+    assert_eq!(plan(&program).unwrap(), expected);
+}
+
+#[test]
+fn loop_reacquisition_has_correct_order_after_move() {
+    let program = Program {
+        entry: 0,
+        blocks: vec![
+            block(0, vec![init(1, false, false)], vec![1]),
+            block(
+                1,
+                vec![init(2, false, false), Op::Drop { owner: 2 }],
+                vec![1, 2],
+            ),
+            block(
+                2,
+                vec![
+                    init(3, false, false),
+                    Op::Move { from: 1, into: 4 },
+                    Op::Return,
+                ],
+                vec![],
+            ),
+        ],
+    };
+    assert!(matches!(
+        atto_borrow_checker::hybrid_v1::check(&program),
+        Some(Ok(()))
+    ));
+    assert_eq!(
+        plan(&program).unwrap().exit_drops[&2],
+        drops(&[(3, false), (4, false)])
+    );
+}
+
+#[test]
+fn escrow_abort_preserves_original_acquisition_order() {
+    let program = straight(vec![
+        init(1, false, true),
+        Op::ActorSendPrepare {
+            owner: 1,
+            ticket: 7,
+        },
+        init(2, false, false),
+        Op::ActorSendAbort { ticket: 7 },
+        Op::Return,
+    ]);
+    assert_eq!(verify(&program).unwrap().cleanup_by_exit[&0], [2, 1]);
+    assert_eq!(
+        plan(&program).unwrap().exit_drops[&0],
+        drops(&[(2, false), (1, false)])
+    );
+}
+
+#[test]
+fn detached_copy_destinations_are_unique_across_disjoint_exit_paths() {
+    let copy = Op::CopyThrough {
+        owner: 1,
+        loan: 1,
+        into: 2,
+        detached_proven: true,
+    };
+    let graph = |right: Op| Program {
+        entry: 0,
+        blocks: vec![
+            block(
+                0,
+                vec![
+                    init(1, true, true),
+                    Op::Borrow {
+                        owner: 1,
+                        loan: 1,
+                        kind: atto_borrow_checker::BorrowKind::Shared,
+                    },
+                ],
+                vec![1, 2],
+            ),
+            block(
+                1,
+                vec![copy.clone(), Op::EndBorrow { loan: 1 }, Op::Return],
+                vec![],
+            ),
+            block(
+                2,
+                vec![right, Op::EndBorrow { loan: 1 }, Op::Return],
+                vec![],
+            ),
+        ],
+    };
+    // The two alternatives never execute together, but the canonical MIR
+    // contract requires unique lexical destination definitions, not merely
+    // path-local freshness. Cross-operation reuse is forbidden as well.
+    for right in [copy.clone(), init(2, false, false)] {
+        let error = verify(&graph(right)).unwrap_err();
+        assert_eq!(error.code, "E_OWNER_DEF_REUSED");
+    }
+    let positive = graph(Op::CopyThrough {
+        owner: 1,
+        loan: 1,
+        into: 3,
+        detached_proven: true,
+    });
+    verify(&positive).unwrap();
+}
+
+#[test]
+fn detached_copy_cannot_mint_zero_owner_identity() {
+    let program = straight(vec![
+        init(1, true, true),
+        Op::Borrow {
+            owner: 1,
+            loan: 1,
+            kind: atto_borrow_checker::BorrowKind::Shared,
+        },
+        Op::CopyThrough {
+            owner: 1,
+            loan: 1,
+            into: 0,
+            detached_proven: true,
+        },
+        Op::EndBorrow { loan: 1 },
+        Op::Return,
+    ]);
+    assert_eq!(verify(&program).unwrap_err().code, "E_OWNER_ID_ZERO");
+}

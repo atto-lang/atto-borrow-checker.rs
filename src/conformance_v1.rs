@@ -21,6 +21,9 @@ use crate::mir_v1::{self, MirError};
 use crate::wire_v1::{self, Fields, Json, WireError, WireGraph, WireMir, UNSUPPORTED_EFFECT};
 use crate::{verify, Diagnostic, Proof};
 
+mod report_inventory;
+pub use report_inventory::ReportInventory;
+
 pub const GRAPH_CASES_SCHEMA: &str = "atto-borrow-graph-cases-v1";
 /// Older vendored copies in each backend repository use this schema name.
 pub const LEGACY_GRAPH_CASES_SCHEMA: &str = "atto-borrow-conformance-v1";

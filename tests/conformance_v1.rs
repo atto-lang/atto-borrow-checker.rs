@@ -621,6 +621,72 @@ fn cross_check_rejects_empty_report() {
 }
 
 #[test]
+fn release_cross_check_requires_a_decision_for_every_record() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let run = |records: &str, flags: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_atto-borrow-conform"))
+            .args(["cross-check", "-"])
+            .args(flags)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(records.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let examples: Vec<_> = EXAMPLE_REPORT.lines().collect();
+    let agreement = examples[..2].join("\n");
+    let strict = ["--require-agreement"];
+    let output = run(&agreement, &strict);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("\"requireAgreement\":true"));
+
+    for (line, class) in [
+        (examples[2], "BACKEND_PERMISSIVE"),
+        (examples[3], "NOT_EXPORTED"),
+        (examples[4], "NON_OWNERSHIP_REJECT"),
+    ] {
+        let report = format!("{agreement}\n{line}");
+        let output = run(&report, &strict);
+        assert_eq!(output.status.code(), Some(1), "{class}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains(&format!("\"class\":\"{class}\"")));
+    }
+
+    let mut cycle = straight(vec![init(1)]);
+    cycle.blocks[0].successors.push(0);
+    let mir = mir_from_program(&cycle, producer());
+    let Json::Obj(mut record) = parse_json(examples[1]).unwrap() else {
+        panic!("example is a report record");
+    };
+    for (key, value) in &mut record {
+        match key.as_str() {
+            "mir" => *value = encode_mir(&mir),
+            "compilerGitSha" => *value = Json::Str(producer().compiler_git_sha),
+            _ => {}
+        }
+    }
+    let report = write_json(&Json::Obj(record));
+    assert!(run(&report, &["--engine", "v0", "--require-mir"])
+        .status
+        .success());
+    let output = run(&report, &["--engine", "v0", "--require-agreement"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("\"class\":\"OUT_OF_SCOPE\""));
+
+    let output = run(&agreement, &["--allow-stricter", "--require-agreement"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("conflicts with --allow-stricter"));
+}
+
+#[test]
 fn engines_beyond_a_canonical_model_limit_are_not_failures() {
     let corpus = decode_graph_corpus(&parse_json(CORPUS).unwrap()).unwrap();
     let line = |case: &str, verdict: &str, code: &str| {
