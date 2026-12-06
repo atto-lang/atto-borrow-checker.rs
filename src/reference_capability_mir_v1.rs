@@ -59,6 +59,8 @@ pub struct Diagnostic { pub code: &'static str, pub block: BlockId, pub instruct
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Proof {
     pub live_owners_by_exit: BTreeMap<BlockId, Vec<ValueId>>,
+    /// Shared immutable handles remain valid at exit and are released by scope cleanup.
+    pub shared_val_handles_by_exit: BTreeMap<BlockId, Vec<ValueId>>,
     pub checked_instructions: usize,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -118,6 +120,7 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
     let mut incoming = BTreeMap::<BlockId, State>::new();
     incoming.insert(function.entry, State::default());
     let mut exits = BTreeMap::new();
+    let mut shared_vals = BTreeMap::new();
     for id in order {
         let Some(mut state) = incoming.remove(&id) else { return Err(diag("E_CAP_MIR_UNREACHABLE", id, 0)); };
         let block = blocks[&id];
@@ -125,10 +128,17 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
             apply(&mut state, &instruction.operation, id, index)?;
         }
         if block.successors.is_empty() {
-            if state.handles.values().any(|h| !h.owning) { return Err(diag("E_CAP_VIEW_LEAK_AT_EXIT", id, block.instructions.len())); }
+            if state.handles.values().any(|h| matches!(h.capability, Capability::Box | Capability::Tag)) {
+                return Err(diag("E_CAP_VIEW_LEAK_AT_EXIT", id, block.instructions.len()));
+            }
             let mut owners: Vec<_> = state.handles.iter().filter_map(|(&v, h)| h.owning.then_some(v)).collect();
+            let mut shared: Vec<_> = state.handles.iter()
+                .filter_map(|(&v, h)| (!h.owning && h.capability == Capability::Val).then_some(v))
+                .collect();
             owners.sort_unstable();
+            shared.sort_unstable();
             exits.insert(id, owners);
+            shared_vals.insert(id, shared);
         }
         for &next in &block.successors {
             if let Some(previous) = incoming.get(&next) {
@@ -136,7 +146,7 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
             } else { incoming.insert(next, state.clone()); }
         }
     }
-    Ok(Proof { live_owners_by_exit: exits, checked_instructions })
+    Ok(Proof { live_owners_by_exit: exits, shared_val_handles_by_exit: shared_vals, checked_instructions })
 }
 
 fn validate_envelope(function: &Function) -> Result<(), Diagnostic> {
