@@ -188,7 +188,7 @@ fn validate_envelope(function: &Function) -> Result<(), Diagnostic> {
 
 fn validate_exit_shape(block: &Block) -> Result<(), Diagnostic> {
     let returns: Vec<_> = block.instructions.iter().enumerate()
-        .filter_map(|(i, x)| matches!(x.operation, Op::Return).then_some(i)).collect();
+        .filter_map(|(i, x)| matches!(&x.operation, Op::Return).then_some(i)).collect();
     if block.successors.is_empty() {
         if returns.as_slice() != [block.instructions.len().saturating_sub(1)] {
             return Err(diag("E_CAP_MIR_EXIT_SHAPE", block.id, block.instructions.len()));
