@@ -30,12 +30,12 @@ fn init(value: u32, capability: Capability, actor: u32, domain: u32) -> Op {
 fn iso_moves_between_actors_and_sender_authority_is_consumed() {
     assert!(cap::verify(&make(vec![
         init(1, Capability::Iso, 10, 100),
-        Op::TransferIso { from: 1, into: 2, to_actor: 20, to_domain: 200 },
+        Op::TransferIso { from: 1, into: 2, to_actor: 20, to_domain: 200, actor: 10, domain: 100 },
         Op::Write { value: 2, actor: 20, domain: 200 }, Op::Return,
     ])).is_ok());
     assert_eq!(code(vec![
         init(1, Capability::Iso, 10, 100),
-        Op::TransferIso { from: 1, into: 2, to_actor: 20, to_domain: 200 },
+        Op::TransferIso { from: 1, into: 2, to_actor: 20, to_domain: 200, actor: 10, domain: 100 },
         Op::Read { value: 1, actor: 10, domain: 100 }, Op::Return,
     ]), "E_CAP_UNKNOWN_HANDLE");
 }
@@ -48,19 +48,19 @@ fn ref_is_actor_local_and_cannot_be_transferred_as_iso() {
     ]), "E_CAP_ACTOR_DOMAIN");
     assert_eq!(code(vec![
         init(1, Capability::Ref, 10, 100),
-        Op::TransferIso { from: 1, into: 2, to_actor: 20, to_domain: 200 }, Op::Return,
+        Op::TransferIso { from: 1, into: 2, to_actor: 20, to_domain: 200, actor: 10, domain: 100 }, Op::Return,
     ]), "E_CAP_TRANSFER_REQUIRES_ISO");
 }
 
 #[test]
 fn trn_freezes_to_val_and_val_is_shared_without_mutation_authority() {
     assert!(cap::verify(&make(vec![
-        init(1, Capability::Trn, 10, 100), Op::Freeze { from: 1, into: 2 },
-        Op::ShareVal { from: 2, into: 3, to_actor: 20, to_domain: 200 },
+        init(1, Capability::Trn, 10, 100), Op::Freeze { from: 1, into: 2, actor: 10, domain: 100 },
+        Op::ShareVal { from: 2, into: 3, to_actor: 20, to_domain: 200, actor: 10, domain: 100 },
         Op::Read { value: 3, actor: 20, domain: 200 }, Op::Return,
     ])).is_ok());
     assert_eq!(code(vec![
-        init(1, Capability::Trn, 10, 100), Op::Freeze { from: 1, into: 2 },
+        init(1, Capability::Trn, 10, 100), Op::Freeze { from: 1, into: 2, actor: 10, domain: 100 },
         Op::Write { value: 2, actor: 10, domain: 100 }, Op::Return,
     ]), "E_CAP_WRITE_RIGHT_REQUIRED");
 }
@@ -69,13 +69,13 @@ fn trn_freezes_to_val_and_val_is_shared_without_mutation_authority() {
 fn box_is_a_scoped_readonly_view_and_blocks_owner_mutation() {
     assert_eq!(code(vec![
         init(1, Capability::Ref, 10, 100),
-        Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100 },
+        Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100, into_actor: 10, into_domain: 100 },
         Op::Write { value: 1, actor: 10, domain: 100 }, Op::Return,
     ]), "E_CAP_BOX_VIEW_ACTIVE");
     assert!(cap::verify(&make(vec![
         init(1, Capability::Ref, 10, 100),
-        Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100 },
-        Op::Read { value: 2, actor: 10, domain: 100 }, Op::EndView { value: 2 },
+        Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100, into_actor: 10, into_domain: 100 },
+        Op::Read { value: 2, actor: 10, domain: 100 }, Op::EndView { value: 2, actor: 10, domain: 100 },
         Op::Write { value: 1, actor: 10, domain: 100 }, Op::Return,
     ])).is_ok());
 }
@@ -84,13 +84,13 @@ fn box_is_a_scoped_readonly_view_and_blocks_owner_mutation() {
 fn tag_allows_identity_only_and_can_cross_actor_boundary() {
     assert!(cap::verify(&make(vec![
         init(1, Capability::Ref, 10, 100),
-        Op::View { from: 1, into: 2, capability: Capability::Tag, actor: 20, domain: 200 },
+        Op::View { from: 1, into: 2, capability: Capability::Tag, actor: 10, domain: 100, into_actor: 20, into_domain: 200 },
         Op::Identity { left: 2, right: 2, actor: 20, domain: 200 },
-        Op::EndView { value: 2 }, Op::Return,
+        Op::EndView { value: 2, actor: 10, domain: 100 }, Op::Return,
     ])).is_ok());
     assert_eq!(code(vec![
         init(1, Capability::Ref, 10, 100),
-        Op::View { from: 1, into: 2, capability: Capability::Tag, actor: 20, domain: 200 },
+        Op::View { from: 1, into: 2, capability: Capability::Tag, actor: 10, domain: 100, into_actor: 20, into_domain: 200 },
         Op::Read { value: 2, actor: 20, domain: 200 }, Op::Return,
     ]), "E_CAP_TAG_DEREFERENCE");
 }
@@ -99,12 +99,12 @@ fn tag_allows_identity_only_and_can_cross_actor_boundary() {
 fn box_view_blocks_freeze_and_cannot_itself_be_frozen() {
     assert_eq!(code(vec![
         init(1, Capability::Ref, 10, 100),
-        Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100 },
+        Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100, into_actor: 10, into_domain: 100 },
         Op::Freeze { from: 1, into: 3 }, Op::Return,
     ]), "E_CAP_BOX_VIEW_ACTIVE");
     assert_eq!(code(vec![
         init(1, Capability::Iso, 10, 100),
-        Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100 },
+        Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100, into_actor: 10, into_domain: 100 },
         Op::Freeze { from: 2, into: 3 }, Op::Return,
     ]), "E_CAP_FREEZE_REQUIRES_ISO_OR_TRN");
 }
@@ -112,22 +112,22 @@ fn box_view_blocks_freeze_and_cannot_itself_be_frozen() {
 #[test]
 fn handle_ids_are_linear_and_never_reused() {
     assert_eq!(code(vec![
-        init(1, Capability::Iso, 10, 100), Op::Move { from: 1, into: 2 },
-        Op::Move { from: 2, into: 1 }, Op::Return,
+        init(1, Capability::Iso, 10, 100), Op::Move { from: 1, into: 2, actor: 10, domain: 100 },
+        Op::Move { from: 2, into: 1, actor: 10, domain: 100 }, Op::Return,
     ]), "E_CAP_HANDLE_REUSED_OR_BUDGET");
 }
 
 #[test]
 fn frozen_val_may_be_shared_to_multiple_domains_but_not_mutated() {
     assert!(cap::verify(&make(vec![
-        init(1, Capability::Iso, 10, 100), Op::Freeze { from: 1, into: 2 },
-        Op::ShareVal { from: 2, into: 3, to_actor: 20, to_domain: 200 },
-        Op::ShareVal { from: 3, into: 4, to_actor: 30, to_domain: 300 },
+        init(1, Capability::Iso, 10, 100), Op::Freeze { from: 1, into: 2, actor: 10, domain: 100 },
+        Op::ShareVal { from: 2, into: 3, to_actor: 20, to_domain: 200, actor: 10, domain: 100 },
+        Op::ShareVal { from: 3, into: 4, to_actor: 30, to_domain: 300, actor: 20, domain: 200 },
         Op::Read { value: 4, actor: 30, domain: 300 }, Op::Return,
     ])).is_ok());
     assert_eq!(code(vec![
-        init(1, Capability::Iso, 10, 100), Op::Freeze { from: 1, into: 2 },
-        Op::ShareVal { from: 2, into: 3, to_actor: 20, to_domain: 200 },
+        init(1, Capability::Iso, 10, 100), Op::Freeze { from: 1, into: 2, actor: 10, domain: 100 },
+        Op::ShareVal { from: 2, into: 3, to_actor: 20, to_domain: 200, actor: 10, domain: 100 },
         Op::Write { value: 3, actor: 20, domain: 200 }, Op::Return,
     ]), "E_CAP_WRITE_RIGHT_REQUIRED");
 }
@@ -157,7 +157,7 @@ fn divergent_capability_state_at_cfg_join_is_rejected() {
         expected_instruction_ids: vec![1, 2, 3],
         blocks: vec![
             Block { id: 0, instructions: vec![inst(1, Effect::Ownership, init(1, Capability::Iso, 10, 100))], successors: vec![1, 2] },
-            Block { id: 1, instructions: vec![inst(2, Effect::ActorBoundary, Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100 })], successors: vec![3] },
+            Block { id: 1, instructions: vec![inst(2, Effect::ActorBoundary, Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100, into_actor: 10, into_domain: 100 })], successors: vec![3] },
             Block { id: 2, instructions: vec![], successors: vec![3] },
             Block { id: 3, instructions: vec![inst(3, Effect::Control, Op::Return)], successors: vec![] },
         ],
