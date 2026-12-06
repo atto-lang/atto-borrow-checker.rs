@@ -192,3 +192,35 @@ fn immutable_box_view_can_be_created_in_an_authorized_remote_domain() {
     ]);
     assert!(cap::verify(&f).is_ok());
 }
+
+#[test]
+fn duplicate_cfg_successors_are_rejected() {
+    let first = Instruction {
+        instruction_id: 1,
+        source_node_id: 101,
+        effect: Effect::Ownership,
+        operation: init(1, Capability::Iso, 10, 100),
+    };
+    let ret = Instruction {
+        instruction_id: 2,
+        source_node_id: 102,
+        effect: Effect::Control,
+        operation: Op::Return,
+    };
+    let f = Function {
+        version: cap::CONTRACT_VERSION.to_owned(),
+        producer: Producer {
+            compiler_git_sha: "a".repeat(40),
+            source_sha256: "b".repeat(64),
+            source_unit_id: 1,
+            function_id: 1,
+        },
+        entry: 0,
+        expected_instruction_ids: vec![1, 2],
+        blocks: vec![
+            Block { id: 0, instructions: vec![first], successors: vec![1, 1] },
+            Block { id: 1, instructions: vec![ret], successors: vec![] },
+        ],
+    };
+    assert_eq!(cap::verify(&f).unwrap_err().code, "E_CAP_MIR_DUPLICATE_SUCCESSOR");
+}
