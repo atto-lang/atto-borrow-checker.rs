@@ -1,0 +1,47 @@
+; Research model: one logical transferable object and an atomic handoff.
+; No claim about implementation, weak memory, cancellation fencing or liveness.
+; Run: z3 -smt2 affine-handoff-induction.smt2
+(set-logic QF_LIA)
+(declare-const s Int)
+(declare-const e Int)
+(declare-const r Int)
+(declare-const d Int)
+(declare-const sn Int)
+(declare-const en Int)
+(declare-const rn Int)
+(declare-const dn Int)
+(define-fun inv ((a Int) (b Int) (c Int) (z Int)) Bool
+  (and (<= 0 a) (<= 0 b) (<= 0 c) (<= 0 z) (= (+ a b c z) 1)))
+(define-fun prepare () Bool (and (= s 1) (= sn 0) (= en 1) (= rn r) (= dn d)))
+(define-fun commit () Bool (and (= e 1) (= sn s) (= en 0) (= rn 1) (= dn d)))
+(define-fun abort () Bool (and (= e 1) (= sn 1) (= en 0) (= rn r) (= dn d)))
+(define-fun dispose () Bool (and (= r 1) (= sn s) (= en e) (= rn 0) (= dn 1)))
+(define-fun stutter () Bool (and (= sn s) (= en e) (= rn r) (= dn d)))
+; Base: initial sender ownership satisfies invariant.
+(push)
+(assert (not (inv 1 0 0 0)))
+(check-sat)
+(pop)
+; Step: each modeled transition preserves exactly one ownership location.
+(push)
+(assert (inv s e r d))
+(assert (or prepare commit abort dispose stutter))
+(assert (not (inv sn en rn dn)))
+(check-sat)
+(pop)
+; Negative control: a broken commit keeps escrow while publishing receiver.
+(push)
+(assert (inv s e r d))
+(assert (= e 1))
+(assert (and (= sn s) (= en e) (= rn 1) (= dn d)))
+(assert (not (inv sn en rn dn)))
+(check-sat)
+(get-value (s e r d sn en rn dn))
+(pop)
+; Nonvacuity: legitimate abort exists.
+(push)
+(assert (inv s e r d))
+(assert abort)
+(assert (inv sn en rn dn))
+(check-sat)
+(pop)

@@ -33,10 +33,27 @@ jobs:
           node formal/check-closed-loan-proofs.mjs
           timeout 120s node formal/two-loan-path-oracle.mjs
           timeout 120s node formal/cyclic-loan-refinement.mjs
+      - name: Replay projected-place and loan fixed-point reference proofs
+        run: |
+          set -euo pipefail
+          timeout 120s node formal/research-place-prefix-oracle-v1.mjs
+          timeout 120s node formal/research-loan-flow-fixed-point-v1.mjs
+          proof="$RUNNER_TEMP/research-loan-transfer"
+          timeout 60s z3 -smt2 formal/research-loan-flow-transfer-v1.smt2 > "$proof.out" 2> "$proof.err"
+          test ! -s "$proof.err"
+          diff -u <(printf '%s\n' unsat unsat unsat unsat sat sat sat) "$proof.out"
+          cat "$proof.out"
+          proof="$RUNNER_TEMP/research-edge-loan-rank"
+          timeout 60s z3 -smt2 formal/research-edge-loan-rank-v1.smt2 > "$proof.out" 2> "$proof.err"
+          test ! -s "$proof.err"
+          diff -u <(printf '%s\n' unsat unsat unsat unsat unsat sat sat) "$proof.out"
+          cat "$proof.out"
+          echo "RESEARCH_LOAN_MODEL_ONLY_PASS"
       - name: Run independent Rust verifier tests and build CLI
         if: always() && steps.identity.outcome == 'success'
         run: |
           set -euo pipefail
           cargo test --locked
+          cargo test --locked --release --test actual_bridge_path_oracle -- --nocapture
           cargo build --locked --bin atto-cfg-ssa-check
           git diff --exit-code HEAD --
