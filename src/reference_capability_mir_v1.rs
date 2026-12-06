@@ -25,12 +25,12 @@ pub enum Op {
     Init { value: ValueId, capability: Capability, actor: ActorId, domain: DomainId },
     Read { value: ValueId, actor: ActorId, domain: DomainId },
     Write { value: ValueId, actor: ActorId, domain: DomainId },
-    View { from: ValueId, into: ValueId, capability: Capability, actor: ActorId, domain: DomainId },
-    EndView { value: ValueId },
-    Freeze { from: ValueId, into: ValueId },
-    TransferIso { from: ValueId, into: ValueId, to_actor: ActorId, to_domain: DomainId },
-    ShareVal { from: ValueId, into: ValueId, to_actor: ActorId, to_domain: DomainId },
-    Move { from: ValueId, into: ValueId },
+    View { from: ValueId, into: ValueId, capability: Capability, actor: ActorId, domain: DomainId, into_actor: ActorId, into_domain: DomainId },
+    EndView { value: ValueId, actor: ActorId, domain: DomainId },
+    Freeze { from: ValueId, into: ValueId, actor: ActorId, domain: DomainId },
+    TransferIso { from: ValueId, into: ValueId, to_actor: ActorId, to_domain: DomainId, actor: ActorId, domain: DomainId },
+    ShareVal { from: ValueId, into: ValueId, to_actor: ActorId, to_domain: DomainId, actor: ActorId, domain: DomainId },
+    Move { from: ValueId, into: ValueId, actor: ActorId, domain: DomainId },
     Identity { left: ValueId, right: ValueId, actor: ActorId, domain: DomainId },
     Return,
 }
@@ -221,26 +221,35 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
             if a.frozen { return Err(bad("E_CAP_FROZEN_WRITE")); }
             if has_box_view(state, h.allocation) { return Err(bad("E_CAP_BOX_VIEW_ACTIVE")); }
         }
-        Op::View { from, into, capability, actor, domain } => {
+        Op::View { from, into, capability, actor, domain, into_actor, into_domain } => {
             let source = handle(state, from).ok_or_else(|| bad("E_CAP_UNKNOWN_HANDLE"))?;
             if into == 0 || state.ever_handles.contains(&into) || state.ever_handles.len() >= MAX_HANDLES { return Err(bad("E_CAP_HANDLE_REUSED_OR_BUDGET")); }
             if !matches!(capability, Capability::Box | Capability::Tag) { return Err(bad("E_CAP_VIEW_KIND")); }
+            if into_actor == 0 || into_domain == 0 { return Err(bad("E_CAP_ZERO_ID")); }
+            if source.capability == Capability::Tag {
+                if source.actor != actor || source.domain != domain { return Err(bad("E_CAP_ACTOR_DOMAIN")); }
+            } else {
+                check_access(state, source, actor, domain).map_err(bad)?;
+            }
             if capability == Capability::Box {
                 if source.capability == Capability::Tag { return Err(bad("E_CAP_TAG_DEREFERENCE")); }
-                if source.capability != Capability::Val && (source.actor != actor || source.domain != domain) { return Err(bad("E_CAP_ACTOR_DOMAIN")); }
+                if source.capability != Capability::Val && (into_actor != actor || into_domain != domain) {
+                    return Err(bad("E_CAP_ACTOR_DOMAIN"));
+                }
             }
-            if actor == 0 || domain == 0 { return Err(bad("E_CAP_ZERO_ID")); }
             state.ever_handles.insert(into);
-            state.handles.insert(into, Handle { allocation: source.allocation, capability, actor, domain, owning: false });
+            state.handles.insert(into, Handle { allocation: source.allocation, capability, actor: into_actor, domain: into_domain, owning: false });
         }
-        Op::EndView { value } => {
+        Op::EndView { value, actor, domain } => {
             let h = handle(state, value).ok_or_else(|| bad("E_CAP_UNKNOWN_HANDLE"))?;
             if h.owning || !matches!(h.capability, Capability::Box | Capability::Tag) { return Err(bad("E_CAP_ENDVIEW_OWNER")); }
+            if h.actor != actor || h.domain != domain { return Err(bad("E_CAP_ACTOR_DOMAIN")); }
             state.handles.remove(&value);
         }
-        Op::Freeze { from, into } => {
+        Op::Freeze { from, into, actor, domain } => {
             let source = handle(state, from).ok_or_else(|| bad("E_CAP_UNKNOWN_HANDLE"))?;
             if !source.owning || !matches!(source.capability, Capability::Iso | Capability::Trn) { return Err(bad("E_CAP_FREEZE_REQUIRES_ISO_OR_TRN")); }
+            check_access(state, source, actor, domain).map_err(bad)?;
             if into == 0 || state.ever_handles.contains(&into) || state.ever_handles.len() >= MAX_HANDLES { return Err(bad("E_CAP_HANDLE_REUSED_OR_BUDGET")); }
             if has_box_view(state, source.allocation) { return Err(bad("E_CAP_BOX_VIEW_ACTIVE")); }
             let a = state.allocations.get_mut(&source.allocation).ok_or_else(|| bad("E_CAP_RETIRED"))?;
@@ -250,9 +259,10 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
             state.ever_handles.insert(into);
             state.handles.insert(into, Handle { allocation: source.allocation, capability: Capability::Val, actor: source.actor, domain: source.domain, owning: true });
         }
-        Op::TransferIso { from, into, to_actor, to_domain } => {
+        Op::TransferIso { from, into, to_actor, to_domain, actor, domain } => {
             let source = handle(state, from).ok_or_else(|| bad("E_CAP_UNKNOWN_HANDLE"))?;
             if !source.owning || source.capability != Capability::Iso { return Err(bad("E_CAP_TRANSFER_REQUIRES_ISO")); }
+            check_access(state, source, actor, domain).map_err(bad)?;
             if to_actor == 0 || to_domain == 0 || into == 0 || state.ever_handles.contains(&into) || state.ever_handles.len() >= MAX_HANDLES {
                 return Err(bad("E_CAP_HANDLE_REUSED_OR_BUDGET"));
             }
@@ -264,9 +274,10 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
             state.ever_handles.insert(into);
             state.handles.insert(into, Handle { allocation: source.allocation, capability: Capability::Iso, actor: to_actor, domain: to_domain, owning: true });
         }
-        Op::ShareVal { from, into, to_actor, to_domain } => {
+        Op::ShareVal { from, into, to_actor, to_domain, actor, domain } => {
             let source = handle(state, from).ok_or_else(|| bad("E_CAP_UNKNOWN_HANDLE"))?;
             if source.capability != Capability::Val { return Err(bad("E_CAP_SHARE_REQUIRES_VAL")); }
+            check_access(state, source, actor, domain).map_err(bad)?;
             if to_actor == 0 || to_domain == 0 || into == 0 || state.ever_handles.contains(&into) || state.ever_handles.len() >= MAX_HANDLES {
                 return Err(bad("E_CAP_HANDLE_REUSED_OR_BUDGET"));
             }
@@ -275,9 +286,10 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
             state.ever_handles.insert(into);
             state.handles.insert(into, Handle { allocation: source.allocation, capability: Capability::Val, actor: to_actor, domain: to_domain, owning: false });
         }
-        Op::Move { from, into } => {
+        Op::Move { from, into, actor, domain } => {
             let source = handle(state, from).ok_or_else(|| bad("E_CAP_UNKNOWN_HANDLE"))?;
             if !source.owning { return Err(bad("E_CAP_MOVE_VIEW")); }
+            check_access(state, source, actor, domain).map_err(bad)?;
             if into == 0 || state.ever_handles.contains(&into) || state.ever_handles.len() >= MAX_HANDLES { return Err(bad("E_CAP_HANDLE_REUSED_OR_BUDGET")); }
             if has_box_view(state, source.allocation) { return Err(bad("E_CAP_BOX_VIEW_ACTIVE")); }
             let a = state.allocations.get_mut(&source.allocation).ok_or_else(|| bad("E_CAP_RETIRED"))?;
@@ -287,8 +299,12 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
             state.ever_handles.insert(into);
             state.handles.insert(into, Handle { actor: source.actor, domain: source.domain, ..source });
         }
-        Op::Identity { left, right, actor: _, domain: _ } => {
-            if handle(state, left).is_none() || handle(state, right).is_none() { return Err(bad("E_CAP_UNKNOWN_HANDLE")); }
+        Op::Identity { left, right, actor, domain } => {
+            let l = handle(state, left).ok_or_else(|| bad("E_CAP_UNKNOWN_HANDLE"))?;
+            let r = handle(state, right).ok_or_else(|| bad("E_CAP_UNKNOWN_HANDLE"))?;
+            if l.actor != actor || l.domain != domain || r.actor != actor || r.domain != domain {
+                return Err(bad("E_CAP_ACTOR_DOMAIN"));
+            }
         }
         Op::Return => {}
     }
@@ -299,9 +315,9 @@ fn handle(state: &State, value: ValueId) -> Option<Handle> { state.handles.get(&
 
 fn check_access(state: &State, h: Handle, actor: ActorId, domain: DomainId) -> Result<(), &'static str> {
     let a = state.allocations.get(&h.allocation).ok_or("E_CAP_RETIRED")?;
+    if actor != h.actor || domain != h.domain { return Err("E_CAP_ACTOR_DOMAIN"); }
     if h.capability == Capability::Val && !a.frozen { return Err("E_CAP_VAL_NOT_FROZEN"); }
     if !a.frozen && (actor != a.actor || domain != a.domain) { return Err("E_CAP_ACTOR_DOMAIN"); }
-    if h.capability == Capability::Box && (actor != h.actor || domain != h.domain) { return Err("E_CAP_ACTOR_DOMAIN"); }
     Ok(())
 }
 fn has_box_view(state: &State, allocation: ValueId) -> bool {
