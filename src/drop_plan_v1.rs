@@ -246,19 +246,29 @@ fn hybrid_exit_orders(
                     if live.contains(&into) {
                         return Err("E_DROP_ORDER_STATE");
                     }
-                    let position = live.iter().position(|&o| o == from)
+                    let position = live
+                        .iter()
+                        .position(|&o| o == from)
                         .ok_or("E_DROP_ORDER_STATE")?;
                     live[position] = into; // same acquisition, different owner
                 }
-                Op::Drop { owner } | Op::TaskCaptureMove { owner }
+                Op::Drop { owner }
+                | Op::TaskCaptureMove { owner }
                 | Op::ActorSendMove { owner } => {
-                    let position = live.iter().position(|&o| o == owner)
+                    let position = live
+                        .iter()
+                        .position(|&o| o == owner)
                         .ok_or("E_DROP_ORDER_STATE")?;
                     live.remove(position);
                 }
-                Op::Read { .. } | Op::Write { .. } | Op::Borrow { .. }
-                | Op::ReadThrough { .. } | Op::WriteThrough { .. }
-                | Op::EndBorrow { .. } | Op::Suspend | Op::Return => {}
+                Op::Read { .. }
+                | Op::Write { .. }
+                | Op::Borrow { .. }
+                | Op::ReadThrough { .. }
+                | Op::WriteThrough { .. }
+                | Op::EndBorrow { .. }
+                | Op::Suspend
+                | Op::Return => {}
                 _ => return Err("E_DROP_ORDER_UNSUPPORTED"),
             }
         }
@@ -292,9 +302,7 @@ fn hybrid_exit_orders(
 // Each adjacent pair in each filtered path imposes a destruction precedence.
 // A topological ordering satisfies every path; a cycle requires a richer
 // path-sensitive cleanup plan, which v1 cannot express. Ties are stable.
-fn static_exit_order(
-    paths: &BTreeSet<Vec<OwnerId>>,
-) -> Result<Vec<OwnerId>, &'static str> {
+fn static_exit_order(paths: &BTreeSet<Vec<OwnerId>>) -> Result<Vec<OwnerId>, &'static str> {
     let mut degrees = BTreeMap::<OwnerId, usize>::new();
     let mut edges = BTreeMap::<OwnerId, BTreeSet<OwnerId>>::new();
     for path in paths {
@@ -308,7 +316,8 @@ fn static_exit_order(
             }
         }
     }
-    let mut ready: BTreeSet<_> = degrees.iter()
+    let mut ready: BTreeSet<_> = degrees
+        .iter()
         .filter_map(|(&owner, &degree)| (degree == 0).then_some(owner))
         .collect();
     let mut order = Vec::new();
@@ -342,7 +351,8 @@ pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
     for block in &program.blocks {
         edges = edges.saturating_add(block.successors.len());
         operations = operations.saturating_add(block.operations.len());
-        if edges > crate::MAX_EDGES || operations > crate::MAX_OPERATIONS
+        if edges > crate::MAX_EDGES
+            || operations > crate::MAX_OPERATIONS
             || block.operations.len() > crate::MAX_OPERATIONS_PER_BLOCK
         {
             return Err("E_CFG_BUDGET");
@@ -416,10 +426,14 @@ pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
     }
 
     let orders = if let Some(proof) = v0 {
-        proof.cleanup_by_exit.into_iter().map(|(exit, mut owners)| {
-            owners.retain(|owner| !facts.copy.contains(owner));
-            (exit, owners)
-        }).collect()
+        proof
+            .cleanup_by_exit
+            .into_iter()
+            .map(|(exit, mut owners)| {
+                owners.retain(|owner| !facts.copy.contains(owner));
+                (exit, owners)
+            })
+            .collect()
     } else {
         hybrid_exit_orders(program, &index, entry, &facts.copy)?
     };
@@ -432,8 +446,12 @@ pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
         let Some(state) = &outgoing[i] else { continue }; // unreachable exit
         let mut drops = Vec::new();
         let order = orders.get(&block.id).ok_or("E_DROP_ORDER_STATE")?;
-        let expected: BTreeSet<_> = state.may.iter().copied()
-            .filter(|owner| !facts.copy.contains(owner)).collect();
+        let expected: BTreeSet<_> = state
+            .may
+            .iter()
+            .copied()
+            .filter(|owner| !facts.copy.contains(owner))
+            .collect();
         if order.iter().copied().collect::<BTreeSet<_>>() != expected {
             return Err("E_DROP_ORDER_STATE");
         }
@@ -469,7 +487,10 @@ mod order_tests {
     #[test]
     fn opposite_acquisition_orders_cannot_be_fixed_by_drop_flags() {
         let paths = BTreeSet::from([vec![1, 2], vec![2, 1]]);
-        assert_eq!(static_exit_order(&paths), Err("E_DROP_ORDER_PATH_DEPENDENT"));
+        assert_eq!(
+            static_exit_order(&paths),
+            Err("E_DROP_ORDER_PATH_DEPENDENT")
+        );
     }
 
     #[test]

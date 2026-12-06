@@ -336,7 +336,10 @@ fn move_preserves_original_resource_acquisition_order() {
         Op::Return,
     ]);
     assert_eq!(verify(&program).unwrap().cleanup_by_exit[&0], [2, 3]);
-    assert_eq!(plan(&program).unwrap().exit_drops[&0], drops(&[(2, false), (3, false)]));
+    assert_eq!(
+        plan(&program).unwrap().exit_drops[&0],
+        drops(&[(2, false), (3, false)])
+    );
 }
 
 #[test]
@@ -352,7 +355,10 @@ fn uneven_branch_lengths_do_not_reverse_acquisition_precedence() {
             block(5, vec![Op::Return], vec![]),
         ],
     };
-    assert!(matches!(atto_borrow_checker::hybrid_v1::check(&program), Some(Ok(()))));
+    assert!(matches!(
+        atto_borrow_checker::hybrid_v1::check(&program),
+        Some(Ok(()))
+    ));
     let expected = plan(&program).unwrap();
     assert_eq!(expected.exit_drops[&5], drops(&[(2, false), (1, true)]));
     program.blocks.reverse();
@@ -368,23 +374,47 @@ fn loop_reacquisition_has_correct_order_after_move() {
         entry: 0,
         blocks: vec![
             block(0, vec![init(1, false, false)], vec![1]),
-            block(1, vec![init(2, false, false), Op::Drop { owner: 2 }], vec![1, 2]),
-            block(2, vec![init(3, false, false), Op::Move { from: 1, into: 4 }, Op::Return], vec![]),
+            block(
+                1,
+                vec![init(2, false, false), Op::Drop { owner: 2 }],
+                vec![1, 2],
+            ),
+            block(
+                2,
+                vec![
+                    init(3, false, false),
+                    Op::Move { from: 1, into: 4 },
+                    Op::Return,
+                ],
+                vec![],
+            ),
         ],
     };
-    assert!(matches!(atto_borrow_checker::hybrid_v1::check(&program), Some(Ok(()))));
-    assert_eq!(plan(&program).unwrap().exit_drops[&2], drops(&[(3, false), (4, false)]));
+    assert!(matches!(
+        atto_borrow_checker::hybrid_v1::check(&program),
+        Some(Ok(()))
+    ));
+    assert_eq!(
+        plan(&program).unwrap().exit_drops[&2],
+        drops(&[(3, false), (4, false)])
+    );
 }
 
 #[test]
 fn escrow_abort_preserves_original_acquisition_order() {
     let program = straight(vec![
         init(1, false, true),
-        Op::ActorSendPrepare { owner: 1, ticket: 7 },
+        Op::ActorSendPrepare {
+            owner: 1,
+            ticket: 7,
+        },
         init(2, false, false),
         Op::ActorSendAbort { ticket: 7 },
         Op::Return,
     ]);
     assert_eq!(verify(&program).unwrap().cleanup_by_exit[&0], [2, 1]);
-    assert_eq!(plan(&program).unwrap().exit_drops[&0], drops(&[(2, false), (1, false)]));
+    assert_eq!(
+        plan(&program).unwrap().exit_drops[&0],
+        drops(&[(2, false), (1, false)])
+    );
 }
