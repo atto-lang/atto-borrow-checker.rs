@@ -608,10 +608,34 @@ fn view_effect_tracks_real_actor_or_domain_crossing() {
 fn multiple_box_views_keep_write_excluded_until_the_last_view_ends() {
     let blocked = vec![
         init(1, Capability::Ref, 10, 100),
-        Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100, into_actor: 10, into_domain: 100 },
-        Op::View { from: 1, into: 3, capability: Capability::Box, actor: 10, domain: 100, into_actor: 10, into_domain: 100 },
-        Op::EndView { value: 2, actor: 10, domain: 100 },
-        Op::Write { value: 1, actor: 10, domain: 100 },
+        Op::View {
+            from: 1,
+            into: 2,
+            capability: Capability::Box,
+            actor: 10,
+            domain: 100,
+            into_actor: 10,
+            into_domain: 100,
+        },
+        Op::View {
+            from: 1,
+            into: 3,
+            capability: Capability::Box,
+            actor: 10,
+            domain: 100,
+            into_actor: 10,
+            into_domain: 100,
+        },
+        Op::EndView {
+            value: 2,
+            actor: 10,
+            domain: 100,
+        },
+        Op::Write {
+            value: 1,
+            actor: 10,
+            domain: 100,
+        },
         Op::Return,
     ];
     assert_eq!(code(blocked), "E_CAP_BOX_VIEW_ACTIVE");
@@ -621,7 +645,11 @@ fn multiple_box_views_keep_write_excluded_until_the_last_view_ends() {
         Op::View { from: 1, into: 2, capability: Capability::Box, actor: 10, domain: 100, into_actor: 10, into_domain: 100 },
         Op::View { from: 1, into: 3, capability: Capability::Box, actor: 10, domain: 100, into_actor: 10, into_domain: 100 },
         Op::EndView { value: 2, actor: 10, domain: 100 },
-        Op::EndView { value: 3, actor: 10, domain: 100 },
+        Op::EndView {
+            value: 3,
+            actor: 10,
+            domain: 100,
+        },
         Op::Write { value: 1, actor: 10, domain: 100 },
         Op::Return,
     ];
@@ -658,7 +686,11 @@ fn state_fanout_work_is_bounded_before_join_copies() {
         successors: (11..=50).collect(),
     });
     for id in 11..=50 {
-        blocks.push(Block { id, instructions: vec![], successors: vec![51] });
+        blocks.push(Block {
+            id,
+            instructions: vec![],
+            successors: vec![51],
+        });
     }
     blocks.push(Block {
         id: 51,

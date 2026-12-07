@@ -288,7 +288,11 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
         for &next in &block.successors {
             state_fanout_work = state_fanout_work.saturating_add(state_cost);
             if state_fanout_work > MAX_STATE_FANOUT_WORK {
-                return Err(diag("E_CAP_MIR_STATE_WORK_BUDGET", id, block.instructions.len()));
+                return Err(diag(
+                    "E_CAP_MIR_STATE_WORK_BUDGET",
+                    id,
+                    block.instructions.len(),
+                ));
             }
             if let Some(previous) = incoming.get(&next) {
                 if previous != &state {
