@@ -1,0 +1,36 @@
+name: Temporary capability MIR formatter and focused tests
+on:
+  pull_request:
+    paths:
+      - "src/reference_capability_mir_v1.rs"
+      - "tests/reference_capability_mir_v1.rs"
+      - ".github/workflows/temporary-capability-format.yml"
+permissions:
+  contents: read
+jobs:
+  format-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: "1.99.1"
+          components: rustfmt
+      - name: Format and test
+        run: |
+          set -euo pipefail
+          cargo fmt --all
+          cargo test --test reference_capability_mir_v1 --locked
+          echo "BEGIN_SOURCE"
+          base64 -w0 src/reference_capability_mir_v1.rs
+          echo
+          echo "END_SOURCE"
+          echo "BEGIN_TESTS"
+          base64 -w0 tests/reference_capability_mir_v1.rs
+          echo
+          echo "END_TESTS"
