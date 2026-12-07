@@ -441,7 +441,7 @@ fn divergent_capability_state_at_cfg_join_is_rejected() {
                 id: 1,
                 instructions: vec![inst(
                     2,
-                    Effect::ActorBoundary,
+                    Effect::Ownership,
                     Op::View {
                         from: 1,
                         into: 2,
