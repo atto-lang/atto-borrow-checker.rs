@@ -251,6 +251,7 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
         let block = blocks[&id];
         for (index, instruction) in block.instructions.iter().enumerate() {
             apply(&mut state, &instruction.operation, id, index)?;
+            validate_state(&state).map_err(|code| diag(code, id, index))?;
         }
         if block.successors.is_empty() {
             if state
@@ -745,6 +746,88 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
             }
         }
         Op::Return => {}
+    }
+    Ok(())
+}
+
+/// Recomputes the internal ownership/view invariants independently after every
+/// MIR operation. The scan is bounded by MAX_HANDLES and prevents counter drift,
+/// duplicated owners, stale allocation references, or capability/frozen-state skew.
+fn validate_state(state: &State) -> Result<(), &'static str> {
+    let mut owners = BTreeMap::<ValueId, usize>::new();
+    let mut boxes = BTreeMap::<ValueId, usize>::new();
+
+    for (&value, handle) in &state.handles {
+        if value == 0 {
+            return Err("E_CAP_STATE_ZERO_HANDLE");
+        }
+        let allocation = state
+            .allocations
+            .get(&handle.allocation)
+            .ok_or("E_CAP_STATE_MISSING_ALLOCATION")?;
+
+        match handle.capability {
+            Capability::Val => {
+                if !allocation.frozen {
+                    return Err("E_CAP_STATE_VAL_NOT_FROZEN");
+                }
+            }
+            Capability::Iso | Capability::Ref | Capability::Trn => {
+                if allocation.frozen || !handle.owning {
+                    return Err("E_CAP_STATE_MUTABLE_OWNER_SHAPE");
+                }
+            }
+            Capability::Box | Capability::Tag => {
+                if handle.owning {
+                    return Err("E_CAP_STATE_VIEW_OWNS");
+                }
+            }
+        }
+
+        if handle.owning {
+            let count = owners.entry(handle.allocation).or_insert(0);
+            *count = count.checked_add(1).ok_or("E_CAP_STATE_OWNER_COUNT_OVERFLOW")?;
+            if allocation.owner != value
+                || allocation.actor != handle.actor
+                || allocation.domain != handle.domain
+            {
+                return Err("E_CAP_STATE_OWNER_MISMATCH");
+            }
+        }
+        if handle.capability == Capability::Box {
+            let count = boxes.entry(handle.allocation).or_insert(0);
+            *count = count.checked_add(1).ok_or("E_CAP_STATE_VIEW_COUNT_OVERFLOW")?;
+        }
+    }
+
+    for (&allocation_id, allocation) in &state.allocations {
+        if allocation_id == 0 {
+            return Err("E_CAP_STATE_ZERO_ALLOCATION");
+        }
+        if owners.get(&allocation_id).copied() != Some(1) {
+            return Err("E_CAP_STATE_OWNER_CARDINALITY");
+        }
+        let owner = state
+            .handles
+            .get(&allocation.owner)
+            .ok_or("E_CAP_STATE_OWNER_HANDLE_MISSING")?;
+        if !owner.owning || owner.allocation != allocation_id {
+            return Err("E_CAP_STATE_OWNER_HANDLE_MISMATCH");
+        }
+        if allocation.frozen != (owner.capability == Capability::Val) {
+            return Err("E_CAP_STATE_FROZEN_CAPABILITY_MISMATCH");
+        }
+        if boxes.get(&allocation_id).copied().unwrap_or(0)
+            != state.box_view_counts.get(&allocation_id).copied().unwrap_or(0)
+        {
+            return Err("E_CAP_STATE_BOX_COUNT_MISMATCH");
+        }
+    }
+
+    for (&allocation_id, &count) in &state.box_view_counts {
+        if count == 0 || !state.allocations.contains_key(&allocation_id) {
+            return Err("E_CAP_STATE_ORPHAN_BOX_COUNT");
+        }
     }
     Ok(())
 }
