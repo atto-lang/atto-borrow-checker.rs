@@ -13,7 +13,9 @@ The reference capability MIR module defines six typed-MIR states:
 - Trn: unique mutable transition owner; can freeze to Val.
 - Tag: identity-only view; may cross actor/domain boundaries but cannot dereference.
 
-The checker validates instruction inventory, effect categories, unique handle identities, actor/domain checks, acyclic CFG structure and exact state equality at joins. Local views are ownership effects; views crossing an actor or memory-domain boundary are actor-boundary effects. It rejects cycles and divergent capability joins rather than guessing.
+The checker validates instruction inventory, effect categories, unique handle identities, actor/domain checks, acyclic CFG structure and exact state equality at joins. Local views are ownership effects; views crossing an actor or memory-domain boundary are actor-boundary effects.
+
+After every MIR operation it independently recomputes internal state invariants: each allocation has exactly one owning handle, mutable/frozen capability shapes agree with the allocation state, all handles refer to live allocations, and the counted Box views equal the actual Box-handle census. The recomputation is bounded by a cumulative 2,000,000 state-fact work budget. CFG fan-out state cloning/comparison is separately bounded at 1,000,000 state-fact units. Both ceilings fail closed. It rejects cycles and divergent capability joins rather than guessing.
 
 ## Boundaries
 

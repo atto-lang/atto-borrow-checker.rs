@@ -744,3 +744,23 @@ fn state_fanout_work_is_bounded_before_join_copies() {
         "E_CAP_MIR_STATE_WORK_BUDGET"
     );
 }
+
+#[test]
+fn state_invariant_recomputation_has_a_cumulative_work_budget() {
+    let mut operations = Vec::new();
+    for value in 1..=1_000 {
+        operations.push(init(value, Capability::Iso, 10, 100));
+    }
+    for _ in 0..1_500 {
+        operations.push(Op::Read {
+            value: 1,
+            actor: 10,
+            domain: 100,
+        });
+    }
+    operations.push(Op::Return);
+    assert_eq!(
+        code(operations),
+        "E_CAP_MIR_STATE_VALIDATION_WORK_BUDGET"
+    );
+}
