@@ -10,6 +10,7 @@ const MAX_OPS_PER_BLOCK: usize = 1024;
 const MAX_OPS: usize = 100_000;
 const MAX_HANDLES: usize = 16_384;
 const MAX_STATE_FANOUT_WORK: usize = 1_000_000;
+const MAX_STATE_VALIDATION_WORK: usize = 2_000_000;
 
 pub type ValueId = u32;
 pub type ActorId = u32;
@@ -244,6 +245,7 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
     // Charge full state comparisons/clones at every outgoing edge. A small
     // CFG with a large owner set must not amplify into unbounded work.
     let mut state_fanout_work = 0usize;
+    let mut state_validation_work = 0usize;
     for id in order {
         let Some(mut state) = incoming.remove(&id) else {
             return Err(diag("E_CAP_MIR_UNREACHABLE", id, 0));
@@ -251,6 +253,17 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
         let block = blocks[&id];
         for (index, instruction) in block.instructions.iter().enumerate() {
             apply(&mut state, &instruction.operation, id, index)?;
+            state_validation_work = state_validation_work
+                .saturating_add(state.handles.len())
+                .saturating_add(state.allocations.len())
+                .saturating_add(state.box_view_counts.len());
+            if state_validation_work > MAX_STATE_VALIDATION_WORK {
+                return Err(diag(
+                    "E_CAP_MIR_STATE_VALIDATION_WORK_BUDGET",
+                    id,
+                    index,
+                ));
+            }
             validate_state(&state).map_err(|code| diag(code, id, index))?;
         }
         if block.successors.is_empty() {
