@@ -217,7 +217,7 @@ fn box_is_a_scoped_readonly_view_and_blocks_owner_mutation() {
 }
 
 #[test]
-fn tag_allows_identity_only_and_can_cross_actor_boundary() {
+fn tag_allows_local_identity_only() {
     assert!(cap::verify(&make(vec![
         init(1, Capability::Ref, 10, 100),
         Op::View {
@@ -226,19 +226,19 @@ fn tag_allows_identity_only_and_can_cross_actor_boundary() {
             capability: Capability::Tag,
             actor: 10,
             domain: 100,
-            into_actor: 20,
-            into_domain: 200
+            into_actor: 10,
+            into_domain: 100
         },
         Op::Identity {
             left: 2,
             right: 2,
-            actor: 20,
-            domain: 200
+            actor: 10,
+            domain: 100
         },
         Op::EndView {
             value: 2,
-            actor: 20,
-            domain: 200
+            actor: 10,
+            domain: 100
         },
         Op::Return,
     ]))
@@ -252,13 +252,13 @@ fn tag_allows_identity_only_and_can_cross_actor_boundary() {
                 capability: Capability::Tag,
                 actor: 10,
                 domain: 100,
-                into_actor: 20,
-                into_domain: 200
+                into_actor: 10,
+                into_domain: 100
             },
             Op::Read {
                 value: 2,
-                actor: 20,
-                domain: 200
+                actor: 10,
+                domain: 100
             },
             Op::Return,
         ]),
@@ -504,7 +504,7 @@ fn share_and_view_transitions_require_authorized_source_context() {
 }
 
 #[test]
-fn immutable_box_view_can_be_created_in_an_authorized_remote_domain() {
+fn immutable_box_view_must_be_created_locally() {
     let f = make(vec![
         init(1, Capability::Iso, 10, 100),
         Op::Freeze {
@@ -534,7 +534,10 @@ fn immutable_box_view_can_be_created_in_an_authorized_remote_domain() {
         },
         Op::Return,
     ]);
-    assert!(cap::verify(&f).is_ok());
+    assert_eq!(
+        cap::verify(&f).unwrap_err().code,
+        "E_CAP_LOCAL_VIEW_REQUIRED"
+    );
 }
 
 #[test]
@@ -815,4 +818,95 @@ fn derived_box_keeps_owner_write_excluded_after_parent_view_ends() {
         Op::Return,
     ];
     assert_eq!(code(operations), "E_CAP_BOX_VIEW_ACTIVE");
+}
+
+#[test]
+fn direct_remote_views_fail_closed_even_for_identity_only_tag() {
+    for (actor, domain) in [(20, 100), (10, 200), (20, 200)] {
+        assert_eq!(
+            code(vec![
+                init(1, Capability::Ref, 10, 100),
+                Op::View {
+                    from: 1,
+                    into: 2,
+                    capability: Capability::Tag,
+                    actor: 10,
+                    domain: 100,
+                    into_actor: actor,
+                    into_domain: domain,
+                },
+                Op::Return,
+            ]),
+            "E_CAP_LOCAL_VIEW_REQUIRED"
+        );
+    }
+}
+
+fn loop_fixture(body: Op) -> Function {
+    let mut function = make(vec![init(1, Capability::Iso, 10, 100), body, Op::Return]);
+    let mut rest = function.blocks[0].instructions.split_off(1);
+    let exit = rest.split_off(1);
+    function.blocks[0].successors = vec![1];
+    function.blocks.push(Block {
+        id: 1,
+        instructions: rest,
+        successors: vec![1, 2],
+    });
+    function.blocks.push(Block {
+        id: 2,
+        instructions: exit,
+        successors: vec![],
+    });
+    function
+}
+
+#[test]
+fn exact_state_loop_preserves_owner_at_every_iteration() {
+    let f = loop_fixture(Op::Write {
+        value: 1,
+        actor: 10,
+        domain: 100,
+    });
+    let proof = cap::verify(&f).unwrap();
+    assert_eq!(proof.live_owners_by_exit.get(&2), Some(&vec![1]));
+    assert_eq!(proof.checked_instructions, 3);
+}
+
+#[test]
+fn loop_with_consumed_owner_cannot_reestablish_header_invariant() {
+    let f = loop_fixture(Op::Move {
+        from: 1,
+        into: 2,
+        actor: 10,
+        domain: 100,
+    });
+    assert_eq!(cap::verify(&f).unwrap_err().code, "E_CAP_MIR_JOIN_UNPROVEN");
+}
+
+#[test]
+fn unreachable_cycle_is_not_silently_ignored() {
+    let mut f = loop_fixture(Op::Read {
+        value: 1,
+        actor: 10,
+        domain: 100,
+    });
+    f.blocks.push(Block {
+        id: 3,
+        instructions: vec![],
+        successors: vec![3],
+    });
+    assert_eq!(cap::verify(&f).unwrap_err().code, "E_CAP_MIR_UNREACHABLE");
+}
+
+#[test]
+fn nonreturning_cfg_is_outside_this_proof_profile() {
+    let mut f = loop_fixture(Op::Read {
+        value: 1,
+        actor: 10,
+        domain: 100,
+    });
+    f.blocks[1].successors = vec![1];
+    f.blocks.pop();
+    f.expected_instruction_ids.pop();
+    assert_eq!(cap::verify(&f).unwrap_err().code, "E_CAP_MIR_NO_RETURN");
 }

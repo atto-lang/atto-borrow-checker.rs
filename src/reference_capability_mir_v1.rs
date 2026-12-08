@@ -184,7 +184,7 @@ pub fn expected_effect(op: &Op) -> Effect {
     }
 }
 
-/// Checks a bounded, acyclic typed-MIR graph. The expected ID census and
+/// Checks a bounded typed-MIR graph with exact-state inductive loop invariants. The expected ID census and
 /// producer fields are self-consistency inputs, not independently authenticated facts.
 pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
     validate_envelope(function)?;
@@ -218,38 +218,24 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
         return Err(diag("E_CAP_MIR_ENTRY_HAS_PREDECESSOR", function.entry, 0));
     }
 
-    let mut ready: BTreeSet<BlockId> = indegree
-        .iter()
-        .filter_map(|(&id, &n)| (n == 0).then_some(id))
-        .collect();
-    let mut order = Vec::with_capacity(blocks.len());
-    while let Some(&id) = ready.iter().next() {
-        ready.remove(&id);
-        order.push(id);
-        for &next in &blocks[&id].successors {
-            let degree = indegree.get_mut(&next).expect("successor prevalidated");
-            *degree -= 1;
-            if *degree == 0 {
-                ready.insert(next);
-            }
-        }
-    }
-    if order.len() != blocks.len() {
-        return Err(diag("E_CAP_MIR_CYCLE_UNPROVEN", function.entry, 0));
-    }
-
+    // Assign one entry state to each reachable block. Every subsequent
+    // incoming edge (including backedges) must establish the same state.
+    // This is a conservative inductive invariant, not a widening analysis.
     let mut incoming = BTreeMap::<BlockId, State>::new();
     incoming.insert(function.entry, State::default());
+    let mut ready = BTreeSet::from([function.entry]);
     let mut exits = BTreeMap::new();
     let mut shared_vals = BTreeMap::new();
     // Charge full state comparisons/clones at every outgoing edge. A small
     // CFG with a large owner set must not amplify into unbounded work.
     let mut state_fanout_work = 0usize;
     let mut state_validation_work = 0usize;
-    for id in order {
-        let Some(mut state) = incoming.remove(&id) else {
-            return Err(diag("E_CAP_MIR_UNREACHABLE", id, 0));
-        };
+    while let Some(id) = ready.pop_first() {
+        let mut state = incoming[&id].clone();
+        state_fanout_work = state_fanout_work.saturating_add(state_work(&state));
+        if state_fanout_work > MAX_STATE_FANOUT_WORK {
+            return Err(diag("E_CAP_MIR_STATE_WORK_BUDGET", id, 0));
+        }
         let block = blocks[&id];
         for (index, instruction) in block.instructions.iter().enumerate() {
             apply(&mut state, &instruction.operation, id, index)?;
@@ -289,12 +275,7 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
             exits.insert(id, owners);
             shared_vals.insert(id, shared);
         }
-        let state_cost = state
-            .handles
-            .len()
-            .saturating_add(state.allocations.len())
-            .saturating_add(state.ever_handles.len())
-            .saturating_add(state.box_view_counts.len());
+        let state_cost = state_work(&state);
         for &next in &block.successors {
             state_fanout_work = state_fanout_work.saturating_add(state_cost);
             if state_fanout_work > MAX_STATE_FANOUT_WORK {
@@ -310,14 +291,35 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
                 }
             } else {
                 incoming.insert(next, state.clone());
+                ready.insert(next);
             }
         }
+    }
+    if incoming.len() != blocks.len() {
+        let unreachable = blocks
+            .keys()
+            .find(|id| !incoming.contains_key(id))
+            .copied()
+            .unwrap_or(function.entry);
+        return Err(diag("E_CAP_MIR_UNREACHABLE", unreachable, 0));
+    }
+    if exits.is_empty() {
+        return Err(diag("E_CAP_MIR_NO_RETURN", function.entry, 0));
     }
     Ok(Proof {
         live_owners_by_exit: exits,
         shared_val_handles_by_exit: shared_vals,
         checked_instructions,
     })
+}
+
+fn state_work(state: &State) -> usize {
+    state
+        .handles
+        .len()
+        .saturating_add(state.allocations.len())
+        .saturating_add(state.ever_handles.len())
+        .saturating_add(state.box_view_counts.len())
 }
 
 fn validate_envelope(function: &Function) -> Result<(), Diagnostic> {
@@ -504,15 +506,11 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
             } else {
                 check_access(state, source, actor, domain).map_err(bad)?;
             }
-            if capability == Capability::Box {
-                if source.capability == Capability::Tag {
-                    return Err(bad("E_CAP_TAG_DEREFERENCE"));
-                }
-                if source.capability != Capability::Val
-                    && (into_actor != actor || into_domain != domain)
-                {
-                    return Err(bad("E_CAP_ACTOR_DOMAIN"));
-                }
+            if into_actor != actor || into_domain != domain {
+                return Err(bad("E_CAP_LOCAL_VIEW_REQUIRED"));
+            }
+            if capability == Capability::Box && source.capability == Capability::Tag {
+                return Err(bad("E_CAP_TAG_DEREFERENCE"));
             }
             let next_box_count = if capability == Capability::Box {
                 Some(
