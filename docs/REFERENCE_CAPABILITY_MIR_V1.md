@@ -38,3 +38,18 @@ After every MIR operation it independently recomputes internal state invariants:
 - Reconcile with the canonical capability spec and the active strict/dual MIR verifier work before release integration.
 
 Run fmt, Clippy, locked debug tests and locked release tests on the exact source head. A zero-step/no-runner job is NOT_EXECUTED.
+
+## Abstract preservation lemma
+
+`formal/ReferenceCapabilityLoop.smt2` encodes a small abstract owner,
+actor/domain, kind, Box count and issued-history summary. Equality of the
+entire abstract state preserves validity and composes over two CFG edges.
+Induction on finite path length extends the equality lemma to any number
+of iterations, conditional on every real edge establishing the invariant.
+The local-view predicate independently requires matching actor and domain.
+The three SAT controls omit history, edge equality, or domain admission.
+
+Local Z3 4.13.3.0 executed the five UNSAT checks and three SAT controls.
+The exact model Git blob is 3a758d6ed83753d034ea1503b5e67a7ef5ddf09c.
+This is an abstract lemma, not a machine-checked correspondence between
+the Rust verifier, real typed MIR, graph extraction or generated guest code.

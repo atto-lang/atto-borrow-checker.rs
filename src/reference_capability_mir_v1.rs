@@ -298,7 +298,7 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
     if incoming.len() != blocks.len() {
         let unreachable = blocks
             .keys()
-            .find(|id| !incoming.contains_key(id))
+            .find(|id| !incoming.contains_key(*id))
             .copied()
             .unwrap_or(function.entry);
         return Err(diag("E_CAP_MIR_UNREACHABLE", unreachable, 0));
