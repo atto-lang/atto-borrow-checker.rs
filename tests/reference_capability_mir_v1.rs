@@ -685,10 +685,9 @@ fn state_fanout_work_is_bounded_before_join_copies() {
     let mut blocks = Vec::new();
     let mut expected_instruction_ids = Vec::new();
     let mut next_instruction = 1u64;
-    for block_id in 0..10u32 {
+    {
         let mut instructions = Vec::new();
-        for offset in 0..1000u32 {
-            let value = block_id * 1000 + offset + 1;
+        for value in 1..=1_000u32 {
             instructions.push(Instruction {
                 instruction_id: next_instruction,
                 source_node_id: next_instruction + 100_000,
@@ -699,25 +698,25 @@ fn state_fanout_work_is_bounded_before_join_copies() {
             next_instruction += 1;
         }
         blocks.push(Block {
-            id: block_id,
+            id: 0,
             instructions,
-            successors: vec![block_id + 1],
+            successors: vec![1],
         });
     }
     blocks.push(Block {
-        id: 10,
+        id: 1,
         instructions: vec![],
-        successors: (11..=50).collect(),
+        successors: (2..=401).collect(),
     });
-    for id in 11..=50 {
+    for id in 2..=401 {
         blocks.push(Block {
             id,
             instructions: vec![],
-            successors: vec![51],
+            successors: vec![402],
         });
     }
     blocks.push(Block {
-        id: 51,
+        id: 402,
         instructions: vec![Instruction {
             instruction_id: next_instruction,
             source_node_id: next_instruction + 100_000,
@@ -759,8 +758,61 @@ fn state_invariant_recomputation_has_a_cumulative_work_budget() {
         });
     }
     operations.push(Op::Return);
+    // Split the fixture so the per-block instruction limit does not mask
+    // the cumulative state-validation limit being tested.
+    let mut function = make(operations);
+    let mut tail = function.blocks[0].instructions.split_off(1_000);
+    let last = tail.split_off(1_000);
+    function.blocks[0].successors = vec![1];
+    function.blocks.push(Block {
+        id: 1,
+        instructions: tail,
+        successors: vec![2],
+    });
+    function.blocks.push(Block {
+        id: 2,
+        instructions: last,
+        successors: vec![],
+    });
     assert_eq!(
-        code(operations),
+        cap::verify(&function).unwrap_err().code,
         "E_CAP_MIR_STATE_VALIDATION_WORK_BUDGET"
     );
+}
+
+#[test]
+fn derived_box_keeps_owner_write_excluded_after_parent_view_ends() {
+    let operations = vec![
+        init(1, Capability::Ref, 10, 100),
+        Op::View {
+            from: 1,
+            into: 2,
+            capability: Capability::Box,
+            actor: 10,
+            domain: 100,
+            into_actor: 10,
+            into_domain: 100,
+        },
+        Op::View {
+            from: 2,
+            into: 3,
+            capability: Capability::Box,
+            actor: 10,
+            domain: 100,
+            into_actor: 10,
+            into_domain: 100,
+        },
+        Op::EndView {
+            value: 2,
+            actor: 10,
+            domain: 100,
+        },
+        Op::Write {
+            value: 1,
+            actor: 10,
+            domain: 100,
+        },
+        Op::Return,
+    ];
+    assert_eq!(code(operations), "E_CAP_BOX_VIEW_ACTIVE");
 }

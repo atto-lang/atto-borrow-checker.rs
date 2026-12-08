@@ -258,11 +258,7 @@ pub fn verify(function: &Function) -> Result<Proof, Diagnostic> {
                 .saturating_add(state.allocations.len())
                 .saturating_add(state.box_view_counts.len());
             if state_validation_work > MAX_STATE_VALIDATION_WORK {
-                return Err(diag(
-                    "E_CAP_MIR_STATE_VALIDATION_WORK_BUDGET",
-                    id,
-                    index,
-                ));
+                return Err(diag("E_CAP_MIR_STATE_VALIDATION_WORK_BUDGET", id, index));
             }
             validate_state(&state).map_err(|code| diag(code, id, index))?;
         }
@@ -771,8 +767,11 @@ fn validate_state(state: &State) -> Result<(), &'static str> {
     let mut boxes = BTreeMap::<ValueId, usize>::new();
 
     for (&value, handle) in &state.handles {
-        if value == 0 {
+        if value == 0 || handle.actor == 0 || handle.domain == 0 {
             return Err("E_CAP_STATE_ZERO_HANDLE");
+        }
+        if !state.ever_handles.contains(&value) {
+            return Err("E_CAP_STATE_UNISSUED_HANDLE");
         }
         let allocation = state
             .allocations
@@ -799,7 +798,9 @@ fn validate_state(state: &State) -> Result<(), &'static str> {
 
         if handle.owning {
             let count = owners.entry(handle.allocation).or_insert(0);
-            *count = count.checked_add(1).ok_or("E_CAP_STATE_OWNER_COUNT_OVERFLOW")?;
+            *count = count
+                .checked_add(1)
+                .ok_or("E_CAP_STATE_OWNER_COUNT_OVERFLOW")?;
             if allocation.owner != value
                 || allocation.actor != handle.actor
                 || allocation.domain != handle.domain
@@ -808,8 +809,15 @@ fn validate_state(state: &State) -> Result<(), &'static str> {
             }
         }
         if handle.capability == Capability::Box {
+            if !allocation.frozen
+                && (handle.actor != allocation.actor || handle.domain != allocation.domain)
+            {
+                return Err("E_CAP_STATE_BOX_DOMAIN");
+            }
             let count = boxes.entry(handle.allocation).or_insert(0);
-            *count = count.checked_add(1).ok_or("E_CAP_STATE_VIEW_COUNT_OVERFLOW")?;
+            *count = count
+                .checked_add(1)
+                .ok_or("E_CAP_STATE_VIEW_COUNT_OVERFLOW")?;
         }
     }
 
@@ -831,7 +839,11 @@ fn validate_state(state: &State) -> Result<(), &'static str> {
             return Err("E_CAP_STATE_FROZEN_CAPABILITY_MISMATCH");
         }
         if boxes.get(&allocation_id).copied().unwrap_or(0)
-            != state.box_view_counts.get(&allocation_id).copied().unwrap_or(0)
+            != state
+                .box_view_counts
+                .get(&allocation_id)
+                .copied()
+                .unwrap_or(0)
         {
             return Err("E_CAP_STATE_BOX_COUNT_MISMATCH");
         }
