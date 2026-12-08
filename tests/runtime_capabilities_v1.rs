@@ -443,3 +443,72 @@ fn concurrent_freezes_mint_distinct_region_read_capabilities() {
         }
     }
 }
+
+#[test]
+fn exhaustive_three_node_freeze_matches_independent_reachability() {
+    // Host-model facts only. This does not authenticate a compiler's graph.
+    let mut checked = 0;
+    for edge_mask in 0u32..512 {
+        let mut reachable = [[false; 3]; 3];
+        for (i, row) in reachable.iter_mut().enumerate() {
+            for (j, cell) in row.iter_mut().enumerate() {
+                *cell = i == j || edge_mask & (1 << (3 * i + j)) != 0;
+            }
+        }
+        for k in 0..3 {
+            let prior = reachable;
+            for (i, row) in reachable.iter_mut().enumerate() {
+                for (j, cell) in row.iter_mut().enumerate() {
+                    *cell |= prior[i][k] && prior[k][j];
+                }
+            }
+        }
+        for forbidden in [
+            NodeKind::ExternalMutableAlias,
+            NodeKind::InteriorMutable,
+            NodeKind::ForeignPointer,
+            NodeKind::UnverifiedDynamic,
+        ] {
+            for bad_mask in 0u32..8 {
+                let nodes = (0..3)
+                    .map(|i| {
+                        let children: Vec<u32> = (0..3)
+                            .filter(|&j| edge_mask & (1 << (3 * i + j)) != 0)
+                            .map(|j| j + 1)
+                            .collect();
+                        let mut result = node(i + 1, &children);
+                        if bad_mask & (1 << i) != 0 {
+                            result.kind = forbidden;
+                        }
+                        result
+                    })
+                    .collect();
+                let graph = UniqueGraph::new(17, 1, nodes).unwrap();
+                let expected = if bad_mask != 0 {
+                    Some(E::UnfreezableEdge)
+                } else if !reachable[0].iter().all(|&x| x) {
+                    Some(E::DisconnectedGraph)
+                } else {
+                    None
+                };
+                match graph.freeze(FreezeLimits::default()) {
+                    Ok(owner) => {
+                        assert_eq!(expected, None);
+                        let permit = owner.issue_read_permit();
+                        assert_eq!(owner.share().read(&permit, |g| g.node_count()), Ok(3));
+                    }
+                    Err((error, original)) => {
+                        assert_eq!(Some(error), expected);
+                        assert_eq!(original.payload(1), Some(&[1][..]));
+                        assert_eq!(
+                            original.freeze(FreezeLimits::default()).unwrap_err().0,
+                            error
+                        );
+                    }
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 16_384);
+}

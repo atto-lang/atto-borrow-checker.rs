@@ -53,3 +53,15 @@ Local Z3 4.13.3.0 executed the five UNSAT checks and three SAT controls.
 The exact model Git blob is 3a758d6ed83753d034ea1503b5e67a7ef5ddf09c.
 This is an abstract lemma, not a machine-checked correspondence between
 the Rust verifier, real typed MIR, graph extraction or generated guest code.
+
+## Graph-model differential qualification
+
+The existing runtime_capabilities_v1 module owns physical host graph freeze,
+copy and weak/pin models. Its regression suite now includes a differential
+check of every directed three-node topology (512), every subset of marked
+unsafe nodes (8), and four unsafe-node classes (16,384 cases). A separate
+Floyd-Warshall reachability oracle determines disconnected cases, and every
+rejected freeze must return the original owner. These are authored Rust
+tests, not executed receipts until the exact-head runner executes them.
+The checker still cannot authenticate a compiler's omitted graph edges or
+external aliases; production source extraction remains an independent gate.
