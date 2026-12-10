@@ -30,6 +30,8 @@ pub mod index_loan_ranges_v1;
 /// Separate V1 type model; not a replacement for full MIR lifetime lowering.
 pub mod lifetime_v1;
 pub mod mir_lifetime_census_v1;
+/// Independent typed-MIR loan census (from #40/#41; checks MIR loan facts against the SSA consumer).
+pub mod mir_loan_census_v1;
 pub mod polonius_facts_v1;
 pub mod polonius_ssa_v1;
 /// Pony-inspired reference-capability typed-MIR model; host verifier only.
