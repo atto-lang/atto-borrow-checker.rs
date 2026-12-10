@@ -1,0 +1,51 @@
+name: Lexical reborrow CFG
+on:
+  pull_request:
+    paths:
+      - 'src/lifetime_v1.rs'
+      - 'src/lifetime_v1/**'
+      - 'verification/formal/reborrow-cfg-induction.smt2'
+      - 'verification/formal/reborrow-join-authority.smt2'
+      - 'verification/formal/reborrow-history-union.smt2'
+      - '.github/workflows/reborrow-cfg.yml'
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          cargo test --locked --lib reborrow_cfg::tests -- --nocapture | tee "$RUNNER_TEMP/reborrow.log"
+          grep -Fx 'REBORROW_CFG_PASS cases=144 admitted=17' "$RUNNER_TEMP/reborrow.log"
+          grep -F 'test result: ok. 6 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/reborrow.log"
+          cargo test --locked
+      - run: |
+          if ! command -v z3; then sudo apt-get update -qq && sudo apt-get install -y z3; fi
+          actual="$(z3 -T:30 verification/formal/reborrow-cfg-induction.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+      - name: Replay branch-join authority induction and mutation witnesses
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/reborrow-join-authority"
+          timeout 60s z3 -smt2 verification/formal/reborrow-join-authority.smt2 > "$proof.out" 2> "$proof.err"
+          test ! -s "$proof.err"
+          diff -u <(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat) "$proof.out"
+          cat "$proof.out"
+          echo REBORROW_JOIN_ABSTRACT_ONLY_PASS
+      - name: Replay history-union proof and mutation witness
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/reborrow-history-union"
+          timeout 60s z3 -smt2 verification/formal/reborrow-history-union.smt2 > "$proof.out" 2> "$proof.err"
+          test ! -s "$proof.err"
+          diff -u <(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat) "$proof.out"
+          cat "$proof.out"
+          echo REBORROW_HISTORY_UNION_ABSTRACT_PASS

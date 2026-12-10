@@ -1,0 +1,55 @@
+; One-loan collecting lattice: unreachable=0, absent=1, present=2, mixed=3.
+; Lift the ambiguity rank pointwise to any finite set of independent loans.
+; This is a transfer algebra proof, not compiler or runtime soundness.
+(set-logic QF_BV)
+(declare-const a (_ BitVec 2))
+(declare-const b (_ BitVec 2))
+(declare-const c (_ BitVec 2))
+(declare-const t (_ BitVec 2))
+(define-fun rank ((x (_ BitVec 2))) (_ BitVec 2)
+  (ite (= x #b00) #b00 (ite (= x #b11) #b10 #b01)))
+(define-fun flow ((x (_ BitVec 2)) (op (_ BitVec 2))) (_ BitVec 2)
+  (ite (= x #b00) #b00 (ite (= op #b01) x (ite (= op #b10) #b01 #b10))))
+(assert (distinct t #b00))
+; A strict union update consumes at least one finite rank unit.
+(push)
+(assert (distinct (bvor a b) a))
+(assert (not (bvult (rank a) (rank (bvor a b)))))
+(check-sat)
+(pop)
+; Bottom is preserved even on generating edges.
+(push)
+(assert (distinct (flow #b00 t) #b00))
+(check-sat)
+(pop)
+; Exact transfer distributes over collecting union, including bottom.
+(push)
+(assert (distinct (flow (bvor a b) t) (bvor (flow a t) (flow b t))))
+(check-sat)
+(pop)
+; Transfer cannot create reachability where there is none or lose it on a real edge.
+(push)
+(assert (distinct (= (flow a t) #b00) (= a #b00)))
+(check-sat)
+(pop)
+; Composing edge-local and node-local transfer preserves union.
+(push)
+(assert (distinct c #b00))
+(assert (distinct (flow (flow (bvor a b) t) c)
+                  (bvor (flow (flow a t) c) (flow (flow b t) c))))
+(check-sat)
+(pop)
+; Negative control: treating unreachable as a generated loan is observable.
+(push)
+(assert (= t #b11))
+(assert (distinct (flow #b00 t) #b10))
+(check-sat)
+(pop)
+; Nonvacuity: both strict rank increases are possible in sequence.
+(push)
+(assert (= a #b01))
+(assert (= b #b10))
+(assert (bvult (rank #b00) (rank a)))
+(assert (bvult (rank a) (rank (bvor a b))))
+(check-sat)
+(pop)

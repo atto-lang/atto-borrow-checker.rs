@@ -13,6 +13,7 @@ pub mod actor_arena_ref32_v1;
 /// Independent model: no guest runtime or authenticated EOF capability.
 pub mod actor_protocol_v1;
 pub mod actor_ref32_guarded_v1;
+pub mod actor_ref32_v1;
 /// Independent bounded source-derived diamond CFG verifier.
 pub mod actor_source_cfg_v1;
 /// Strict standalone verifier of restricted source-bound actor guard event reports.
@@ -20,13 +21,17 @@ pub mod actor_source_mir_v0;
 pub mod actor_stack_arena_v1;
 pub mod actor_state_guard_v1;
 pub mod actor_state_runtime_v1;
+pub mod atto_compiler_cfg_bridge_v1;
 pub mod checked_handle_cfg;
 pub mod checked_handle_v1;
+/// Checked layout geometry only; does not authorize dynamic index loans.
+pub mod index_loan_ranges_v1;
 /// Named lt! a binders and inferred lexical argument-borrow region checks.
 /// Separate V1 type model; not a replacement for full MIR lifetime lowering.
 pub mod lifetime_v1;
 pub mod mir_lifetime_census_v1;
 pub mod polonius_facts_v1;
+pub mod polonius_ssa_v1;
 /// Real host-side Arc/Weak, immutable graph, and Pin<Box<T>> safety model.
 /// Native guest admission still requires independently verified compiler IR.
 pub mod runtime_capabilities_v1;
@@ -179,6 +184,16 @@ pub enum Op {
     ActorSendAbort {
         ticket: SendTicketId,
     },
+    /// Checked compiler adapter settlement. Both identities must match the
+    /// pending association; neither field is a runtime capability.
+    ActorSendCommitOwned {
+        owner: OwnerId,
+        ticket: SendTicketId,
+    },
+    ActorSendAbortOwned {
+        owner: OwnerId,
+        ticket: SendTicketId,
+    },
     /// Successful mailbox admission transfers this owned Send value.
     /// The runtime must commit or atomically roll back a failed send.
     ActorSendMove {
@@ -280,6 +295,8 @@ fn shadow_kind(op: &Op) -> (&'static str, Option<OwnerId>) {
         Op::ActorSendPrepare { owner, .. } => ("ACTOR_SEND_PREPARE", Some(owner)),
         Op::ActorSendCommit { .. } => ("ACTOR_SEND_COMMIT", None),
         Op::ActorSendAbort { .. } => ("ACTOR_SEND_ABORT", None),
+        Op::ActorSendCommitOwned { owner, .. } => ("ACTOR_SEND_COMMIT_OWNED", Some(owner)),
+        Op::ActorSendAbortOwned { owner, .. } => ("ACTOR_SEND_ABORT_OWNED", Some(owner)),
         Op::ActorSendMove { owner } => ("ACTOR_SEND_MOVE", Some(owner)),
         Op::ActorSendCopy { owner } => ("ACTOR_SEND_COPY", Some(owner)),
         Op::PublishFrozen { owner, .. } => ("PUBLISH_FROZEN", Some(owner)),
@@ -754,6 +771,25 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
                 .ok_or_else(|| bad("E_UNKNOWN_ACTOR_SEND_TICKET"))?;
             // The untouched sender owner is usable again only on this path.
         }
+        Op::ActorSendCommitOwned { owner, ticket } | Op::ActorSendAbortOwned { owner, ticket } => {
+            // Check the association before mutating either owner or ticket.
+            // Settlement deliberately bypasses the normal pending-owner
+            // access prohibition, but may not address a different owner.
+            let held = state
+                .pending_sends
+                .get(&ticket)
+                .ok_or_else(|| bad("E_UNKNOWN_ACTOR_SEND_TICKET"))?;
+            if *held != owner {
+                return Err(bad("E_CHANNEL_SEND_OWNER_MISMATCH"));
+            }
+            if !state.live.contains_key(&owner) {
+                return Err(bad("E_USE_AFTER_MOVE_OR_DROP"));
+            }
+            state.pending_sends.remove(&ticket);
+            if matches!(op, Op::ActorSendCommitOwned { .. }) {
+                state.live.remove(&owner);
+            }
+        }
         Op::ActorSendMove { owner } | Op::PromoteGuarded { owner, .. } => {
             let source = state
                 .live
@@ -830,7 +866,14 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
 /// An independently validated, immutable typed compiler IR is required before
 /// invoking this API. Unproven syntax or effects must fail closed in the frontend.
 pub fn verify(program: &Program) -> Result<Proof, Diagnostic> {
-    verify_internal(program, None)
+    verify_internal(program, None, false)
+}
+
+/// Strict paired-settlement profile for channel/actor send adapters.
+/// Legacy direct-send and ticket-only settlement events are not admitted.
+/// This verifies ownership events, not source completeness or runtime ABI.
+pub fn verify_paired_sends_v1(program: &Program) -> Result<Proof, Diagnostic> {
+    verify_internal(program, None, true)
 }
 
 /// An opt-in observation hook integrated into the canonical verification loop.
@@ -844,12 +887,13 @@ pub fn verify_with_shadow_v0(
     program: &Program,
     sink: &mut dyn FnMut(ShadowEventV0) -> Result<(), Diagnostic>,
 ) -> Result<Proof, Diagnostic> {
-    verify_internal(program, Some(sink))
+    verify_internal(program, Some(sink), false)
 }
 
 fn verify_internal(
     program: &Program,
     sink: Option<&mut dyn FnMut(ShadowEventV0) -> Result<(), Diagnostic>>,
+    require_paired_sends: bool,
 ) -> Result<Proof, Diagnostic> {
     let structural = |code| Diagnostic::at(code, program.entry, 0);
     if program.blocks.is_empty() || program.blocks.len() > MAX_BLOCKS {
@@ -897,11 +941,28 @@ fn verify_internal(
     let mut weak_definitions = BTreeSet::new();
     for block in blocks.values() {
         for (index, op) in block.operations.iter().enumerate() {
+            // Check the complete bounded inventory, not just the executed path.
+            if require_paired_sends
+                && matches!(
+                    op,
+                    Op::ActorSendCommit { .. }
+                        | Op::ActorSendAbort { .. }
+                        | Op::ActorSendMove { .. }
+                        | Op::ActorSendCopy { .. }
+                )
+            {
+                return Err(Diagnostic::at(
+                    "E_CHANNEL_SEND_PAIRED_REQUIRED",
+                    block.id,
+                    index,
+                ));
+            }
             let owner = match op {
                 Op::Init { owner, .. } => Some(*owner),
                 Op::Move { into, .. }
                 | Op::Copy { into, .. }
                 | Op::DeepCopy { into, .. }
+                | Op::CopyThrough { into, .. }
                 | Op::Freeze { into, .. } => Some(*into),
                 _ => None,
             };
@@ -1122,3 +1183,6 @@ pub mod hybrid_v1;
 
 /// Drop elaboration and memory strategy (zero-GC bridge for AOT backends).
 pub mod drop_plan_v1;
+
+/// Restricted explicit channel move escrow lowering for independently checked CFGs.
+pub mod channel_send_v1;
