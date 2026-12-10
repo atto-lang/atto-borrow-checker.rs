@@ -29,6 +29,10 @@ pub mod index_loan_ranges_v1;
 /// Named lt! a binders and inferred lexical argument-borrow region checks.
 /// Separate V1 type model; not a replacement for full MIR lifetime lowering.
 pub mod lifetime_v1;
+/// Compiler-bound actor transfer proof and shared Mailman admission gate (#35).
+pub mod mailman_compiler_bound_v1;
+/// Mailman graph-unique transfers and scoped lease admission (#34).
+pub mod mailman_delivery_v1;
 pub mod mir_lifetime_census_v1;
 /// Independent typed-MIR loan census (from #40/#41; checks MIR loan facts against the SSA consumer).
 pub mod mir_loan_census_v1;
