@@ -1,0 +1,32 @@
+name: Reference capability loop invariant (host model)
+on:
+  pull_request:
+    paths:
+      - 'formal/ReferenceCapabilityLoop.smt2'
+      - '.github/workflows/reference-capability-loop-proof.yml'
+      - 'src/reference_capability_mir_v1.rs'
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/ReferenceCapabilityLoop.smt2)" = 3a758d6ed83753d034ea1503b5e67a7ef5ddf09c
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 -version
+          z3 formal/ReferenceCapabilityLoop.smt2 > actual.txt
+          cat actual.txt
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat > expected.txt
+          diff -u expected.txt actual.txt
