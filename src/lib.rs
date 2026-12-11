@@ -1194,3 +1194,9 @@ pub mod drop_plan_v1;
 
 /// Restricted explicit channel move escrow lowering for independently checked CFGs.
 pub mod channel_send_v1;
+
+/// Strict source/type witness attestation layered over canonical MIR V0 (#31).
+pub mod master_evidence_v1;
+
+/// Conservative dual-check for the V0/cyclic semantically identical subset (#31).
+pub mod master_dual_v1;
