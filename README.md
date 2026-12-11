@@ -23,6 +23,7 @@ The new `ownership_bang_v1` source-census-to-MIR bridge checks typed `copy!`, `t
 `src/reference_capability_mir_v1.rs` adds a separate bounded typed-MIR authority model for `iso`, `val`, `ref`, `box`, `trn`, and `tag`. It checks actor/domain-bound access, consuming Iso transfer, Trn/Iso freeze into Val, immutable Val sharing, identity-only Tag views, linear handle IDs, instruction/effect inventory, acyclic CFGs and exact capability-state joins.
 
 **HOST MODEL ONLY / NOT GUEST OR BACKEND CERTIFICATION.** Box is deliberately modeled as a scoped read loan that blocks mutation while live; this is a conservative Atto subset, not exact Pony viewpoint adaptation. The verifier does not authenticate source-derived MIR, transitive object-graph immutability, closure captures, FFI or runtime leases. It does not implement READ_LEASE/WRITE_LEASE, cancellation/quiescence or remote capabilities. See [reference capability MIR v1](docs/REFERENCE_CAPABILITY_MIR_V1.md). The new Rust regression target is `tests/reference_capability_mir_v1.rs`.
+The Rust V0 checker also has a **proposed** lexical `critical-read`/`critical-write` typed-MIR static gate. It rejects wrong-mode state writes, scope escape, nested access, suspension and actor/task boundary effects, but does not prove any compiler lowering or physical reader/writer lock. See [critical-state MIR V0](docs/CRITICAL_STATE_MIR_V0.md).
 
 ## Current implementation
 

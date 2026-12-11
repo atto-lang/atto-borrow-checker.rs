@@ -156,6 +156,17 @@ fn apply(op: &Op, state: &mut State, facts: &mut Facts) -> Result<(), &'static s
             introduce(facts, into, is_copy);
             state.own(into);
         }
+        // A detached i64 copied out of sealed actor state: a Copy owner.
+        Op::CriticalCopyI64 { into, .. } => {
+            introduce(facts, into, true);
+            state.own(into);
+        }
+        // Lexical critical-scope markers: no local ownership effect.
+        Op::CriticalReadEnter { .. }
+        | Op::CriticalWriteEnter { .. }
+        | Op::CriticalReadAccess { .. }
+        | Op::CriticalWriteAccess { .. }
+        | Op::CriticalExit { .. } => {}
         // Freeze consumes the mutable owner into a distinct frozen owner that
         // is still locally owned (dropped statically at exit).
         Op::Freeze { from, into, .. } => {

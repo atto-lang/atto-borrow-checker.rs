@@ -611,6 +611,30 @@ pub fn decode_op(value: &Json, at: &str) -> Result<WireOp, WireError> {
             owner: f.u32("owner")?,
             region: f.u32("region")?,
         },
+        "CriticalReadEnter" => Op::CriticalReadEnter {
+            state: f.u32("state")?,
+            scope: f.u32("scope")?,
+        },
+        "CriticalWriteEnter" => Op::CriticalWriteEnter {
+            state: f.u32("state")?,
+            scope: f.u32("scope")?,
+        },
+        "CriticalReadAccess" => Op::CriticalReadAccess {
+            state: f.u32("state")?,
+            scope: f.u32("scope")?,
+        },
+        "CriticalWriteAccess" => Op::CriticalWriteAccess {
+            state: f.u32("state")?,
+            scope: f.u32("scope")?,
+        },
+        "CriticalCopyI64" => Op::CriticalCopyI64 {
+            state: f.u32("state")?,
+            scope: f.u32("scope")?,
+            into: f.u32("into")?,
+        },
+        "CriticalExit" => Op::CriticalExit {
+            scope: f.u32("scope")?,
+        },
         "Return" => Op::Return,
         "UnknownEffect" => {
             let kind = f.str("kind")?.to_string();
@@ -767,6 +791,33 @@ pub fn encode_op(op: &Op) -> Json {
             ("owner", n(owner)),
             ("region", n(region)),
         ],
+        Op::CriticalReadEnter { state, scope } => vec![
+            ("op", s("CriticalReadEnter")),
+            ("state", n(state)),
+            ("scope", n(scope)),
+        ],
+        Op::CriticalWriteEnter { state, scope } => vec![
+            ("op", s("CriticalWriteEnter")),
+            ("state", n(state)),
+            ("scope", n(scope)),
+        ],
+        Op::CriticalReadAccess { state, scope } => vec![
+            ("op", s("CriticalReadAccess")),
+            ("state", n(state)),
+            ("scope", n(scope)),
+        ],
+        Op::CriticalWriteAccess { state, scope } => vec![
+            ("op", s("CriticalWriteAccess")),
+            ("state", n(state)),
+            ("scope", n(scope)),
+        ],
+        Op::CriticalCopyI64 { state, scope, into } => vec![
+            ("op", s("CriticalCopyI64")),
+            ("state", n(state)),
+            ("scope", n(scope)),
+            ("into", n(into)),
+        ],
+        Op::CriticalExit { scope } => vec![("op", s("CriticalExit")), ("scope", n(scope))],
         Op::Return => vec![("op", s("Return"))],
     };
     return Json::Obj(
@@ -869,6 +920,7 @@ fn decode_effect(text: &str, at: &str) -> Result<Effect, WireError> {
         "Suspension" => Ok(Effect::Suspension),
         "ActorBoundary" => Ok(Effect::ActorBoundary),
         "Control" => Ok(Effect::Control),
+        "CriticalRegion" => Ok(Effect::CriticalRegion),
         "Unsupported" => Ok(Effect::Unsupported),
         _ => Err(WireError::new(at, "unknown effect")),
     };
@@ -880,6 +932,7 @@ pub fn effect_name(effect: Effect) -> &'static str {
         Effect::Suspension => "Suspension",
         Effect::ActorBoundary => "ActorBoundary",
         Effect::Control => "Control",
+        Effect::CriticalRegion => "CriticalRegion",
         Effect::Unsupported => "Unsupported",
     };
 }
