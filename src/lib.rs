@@ -35,6 +35,11 @@ pub mod lifetime_v1;
 pub mod mailman_compiler_bound_v1;
 /// Mailman graph-unique transfers and scoped lease admission (#34).
 pub mod mailman_delivery_v1;
+/// Mailman runtime allocation authority, linear transfer permits and
+/// actor-bound receiver sessions (#38, #39). Reference runtime adapter: no
+/// production compiler/actor caller yet, hence the narrow dead-code allowance.
+#[allow(dead_code)]
+pub mod mailman_runtime_authority_v1;
 pub mod mir_lifetime_census_v1;
 /// Independent typed-MIR loan census (from #40/#41; checks MIR loan facts against the SSA consumer).
 pub mod mir_loan_census_v1;
