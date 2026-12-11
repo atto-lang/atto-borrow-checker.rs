@@ -1379,3 +1379,8 @@ pub mod master_evidence_v1;
 
 /// Conservative dual-check for the V0/cyclic semantically identical subset (#31).
 pub mod master_dual_v1;
+
+/// Hot swap / hot upgrade / hot loading: ownership-contract compatibility across
+/// replaceable actor seams and an exhaustive generation-fenced handover model
+/// (whitepaper 69).
+pub mod actor_upgrade_v1;
