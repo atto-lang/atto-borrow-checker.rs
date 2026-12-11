@@ -142,6 +142,33 @@ pub const REGISTRY: &[CodeInfo] = &[
     semantic("E_ACTOR_COPY_SEND_PROOF_REQUIRED", &["E_ACTOR_SEND"]),
     semantic("E_ACTOR_SEND_PENDING", &["E_ACTOR_SEND"]),
     semantic("E_ACTOR_SEND_UNRESOLVED", &["E_ACTOR_SEND"]),
+    // Sealed actor-state critical scopes (#17/#29); BCV1 actor_state family.
+    semantic("E_CRITICAL_REENTRANT", &["E_CRITICAL_READ_WRITE"]),
+    semantic("E_CRITICAL_SCOPE_REQUIRED", &["E_CRITICAL_READ_WRITE"]),
+    semantic(
+        "E_CRITICAL_WRITE_REQUIRED",
+        &["E_CRITICAL_READ_WRITE", "E_MUTABILITY"],
+    ),
+    semantic(
+        "E_CRITICAL_PREEXISTING_LOAN",
+        &["E_CRITICAL_READ_WRITE", "E_BORROW"],
+    ),
+    semantic(
+        "E_CRITICAL_PENDING_SEND",
+        &["E_CRITICAL_READ_WRITE", "E_ACTOR_SEND"],
+    ),
+    semantic(
+        "E_CRITICAL_EFFECT_UNPROVEN",
+        &["E_CRITICAL_READ_WRITE", "E_LOAN_SUSPEND"],
+    ),
+    semantic(
+        "E_CRITICAL_SCOPE_ESCAPE",
+        &["E_CRITICAL_READ_WRITE", "E_LIFETIME"],
+    ),
+    of("E_CRITICAL_SCOPE_DEF_REUSED", CodeClass::Adapter),
+    of("E_CRITICAL_SCOPE_ID_ZERO", CodeClass::Adapter),
+    of("E_CRITICAL_STATE_ID_ZERO", CodeClass::Adapter),
+    of("E_CRITICAL_SCOPE_BUDGET", CodeClass::Budget),
     // Restricted-model limits.
     of("E_CFG_CYCLE_UNPROVEN", CodeClass::ModelLimit),
     of("E_CFG_JOIN_UNPROVEN", CodeClass::ModelLimit),
