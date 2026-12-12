@@ -230,3 +230,50 @@ fn hybrid_accept_is_an_accept_without_cleanup_plan() {
     let (verdict, _) = verdict_for_graph_with(&h01.graph, EngineMode::Hybrid);
     assert_eq!(classify(&local, Some(&verdict)), CrossClass::Agree);
 }
+
+#[test]
+fn through_loan_owner_binding_is_independent_of_block_storage_order() {
+    for write in [false, true] {
+        for reverse in [false, true] {
+            let graph = |owner| {
+                let access = if write {
+                    Op::WriteThrough { owner, loan: 7 }
+                } else {
+                    Op::ReadThrough { owner, loan: 7 }
+                };
+                let mut blocks = vec![
+                    block(
+                        0,
+                        vec![
+                            init(1),
+                            init(2),
+                            Op::Borrow {
+                                owner: 1,
+                                loan: 7,
+                                kind: atto_borrow_checker::BorrowKind::Mutable,
+                            },
+                        ],
+                        vec![1],
+                    ),
+                    block(
+                        1,
+                        vec![access, Op::EndBorrow { loan: 7 }, Op::Return],
+                        vec![],
+                    ),
+                ];
+                if reverse {
+                    blocks.reverse();
+                }
+                Program { entry: 0, blocks }
+            };
+            assert_eq!(hybrid_v1::check(&graph(1)), Some(Ok(())));
+            let error = hybrid_v1::check(&graph(2)).unwrap().unwrap_err();
+            let code = if write {
+                "E_MUT_LOAN_REQUIRED"
+            } else {
+                "E_LOAN_NOT_ACTIVE_OR_WRONG_OWNER"
+            };
+            assert_eq!((error.code, error.block, error.operation), (code, 1, 0));
+        }
+    }
+}

@@ -1368,6 +1368,8 @@ pub mod conformance_v1;
 /// Hybrid conformance verdict: V0, then cyclic_v1 past V0 join/cycle limits.
 pub mod hybrid_v1;
 
+pub mod cleanup_inventory_v1;
+pub mod dynamic_cleanup_v1;
 /// Drop elaboration and memory strategy (zero-GC bridge for AOT backends).
 pub mod drop_plan_v1;
 
