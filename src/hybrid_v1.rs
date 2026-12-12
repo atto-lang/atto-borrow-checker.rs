@@ -153,8 +153,11 @@ fn lower(program: &Program) -> Option<Result<Lowered, Diagnostic>> {
     // Validate the complete definition census before erasing that operand.
     // A block vector is not execution order; definitions can occur later
     // in the vector even when they dominate the use in the CFG.
-    let ordered_blocks: BTreeMap<_, _> =
-        program.blocks.iter().map(|block| (block.id, block)).collect();
+    let ordered_blocks: BTreeMap<_, _> = program
+        .blocks
+        .iter()
+        .map(|block| (block.id, block))
+        .collect();
     for block in ordered_blocks.values() {
         for (index, op) in block.operations.iter().enumerate() {
             let (owner, loan, code) = match *op {
