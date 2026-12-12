@@ -50,6 +50,7 @@ jobs:
           timeout 60s node research/2026-12/dynamic-cleanup-fixedpoint.mjs > "$d/cleanup-fixedpoint.json"
           node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(x.states!==2308 || x.accepted!==5455 || x.rejected!==56861 || x.retired!==141 || x.depth!==15 || x.rankChecks!==986 || x.progressStates!==986)process.exit(1); console.log(x)' "$d/cleanup-fixedpoint.json"
           check_solver cleanup-conservation unsat unsat unsat unsat unsat unsat sat sat sat
+          check_solver cleanup-identity unsat unsat unsat unsat unsat unsat sat sat sat
           check_solver admission-cancel-order unsat unsat unsat unsat sat sat
           check_solver two-ticket-induction unsat unsat unsat sat sat
           git diff --exit-code HEAD --
