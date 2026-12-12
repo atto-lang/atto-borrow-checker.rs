@@ -161,8 +161,11 @@ fn release_cross_check_binds_provider_bytes_and_function_coverage() {
     let output = cross_check(&wrong_verdict, &flags);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("BACKEND_PERMISSIVE"));
-    let output = cross_check(&complete, &["--source-inventory", path, "--allow-stricter"]);
+    // Conflicting flags are rejected before reading stdin. Sending a report
+    // here races the child closing its pipe; the report is irrelevant.
+    let output = cross_check("", &["--source-inventory", path, "--allow-stricter"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("conflicts with --allow-stricter"));
+    assert!(output.stdout.is_empty());
     std::fs::remove_file(dir).unwrap();
 }

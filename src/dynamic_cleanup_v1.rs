@@ -147,6 +147,21 @@ impl CleanupLedger {
         Ok(())
     }
 
+    /// Cancellation can be latched during an in-flight explicit destructor.
+    /// This never acknowledges, restarts or discards the pending resource.
+    /// Further progress must await the original physical acknowledgment.
+    /// Repeated cancellation during unwind is idempotent.
+    pub fn request_cancel(&mut self) -> Result<(), Error> {
+        match self.phase {
+            Phase::Running => {
+                self.phase = Phase::Unwinding;
+                Ok(())
+            }
+            Phase::Unwinding => Ok(()),
+            Phase::Retired => Err(Error::WrongPhase),
+        }
+    }
+
     /// Begin destruction of the newest surviving dynamic acquisition.
     pub fn begin_next_drop(&mut self) -> Result<Option<Resource>, Error> {
         self.require_idle(Phase::Unwinding)?;
@@ -313,5 +328,240 @@ mod tests {
         ledger.next_generation = u64::MAX;
         assert_eq!(ledger.acquire(1), Err(Error::GenerationExhausted));
         assert!(ledger.live_resources().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod differential_tests {
+    use super::*;
+    use std::collections::{BTreeSet, VecDeque};
+
+    // Independent resource-indexed oracle. A generation's location is
+    // unissued (0), an owner slot (1..=3), pending (4), destroyed (5),
+    // or transferred (6). Array position, not a mutable stack, defines age.
+    #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+    struct Model {
+        phase: u8,
+        location: [u8; 4],
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Command {
+        Acquire(u8),
+        Move(u8, u8),
+        Transfer(u8),
+        Drop(u8),
+        Unwind,
+        Cancel,
+        Next,
+        Ack(u64),
+        Finish,
+    }
+
+    impl Model {
+        fn step(mut self, command: Command) -> Option<Self> {
+            let pending = self.location.iter().position(|&x| x == 4);
+            let running = self.phase == 0 && pending.is_none();
+            let owner = |slot| self.location.iter().position(|&x| x == slot);
+            match command {
+                Command::Acquire(slot) if running && owner(slot).is_none() => {
+                    let index = owner(0)?;
+                    self.location[index] = slot;
+                }
+                Command::Move(from, into) if running && owner(into).is_none() => {
+                    let index = owner(from)?;
+                    self.location[index] = into;
+                }
+                Command::Transfer(slot) if running => {
+                    let index = owner(slot)?;
+                    self.location[index] = 6;
+                }
+                Command::Drop(slot) if running => {
+                    let index = owner(slot)?;
+                    self.location[index] = 4;
+                }
+                Command::Unwind if running => self.phase = 1,
+                Command::Cancel if self.phase != 2 => self.phase = 1,
+                Command::Next if self.phase == 1 && pending.is_none() => {
+                    if let Some(index) = self.location.iter().rposition(|&x| (1..=3).contains(&x)) {
+                        self.location[index] = 4;
+                    }
+                }
+                Command::Ack(generation) if pending.map(|i| i as u64 + 1) == Some(generation) => {
+                    self.location[pending?] = 5;
+                }
+                Command::Finish
+                    if self.phase == 1
+                        && pending.is_none()
+                        && !self.location.iter().any(|x| (1..=3).contains(x)) =>
+                {
+                    self.phase = 2;
+                }
+                _ => return None,
+            }
+            Some(self)
+        }
+
+        fn compare(self, actual: &CleanupLedger) {
+            let phase = match self.phase {
+                0 => Phase::Running,
+                1 => Phase::Unwinding,
+                2 => Phase::Retired,
+                _ => unreachable!(),
+            };
+            assert_eq!(actual.phase, phase);
+            let expected: Vec<_> = self
+                .location
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| (1..=3).contains(*slot))
+                .map(|(i, &slot)| Resource {
+                    owner: u32::from(slot),
+                    id: ResourceId {
+                        frame: 1,
+                        generation: i as u64 + 1,
+                    },
+                })
+                .collect();
+            assert_eq!(actual.live_resources(), expected);
+            let pending = self.location.iter().position(|&slot| slot == 4);
+            assert_eq!(
+                actual.pending.map(|r| r.id),
+                pending.map(|i| ResourceId {
+                    frame: 1,
+                    generation: i as u64 + 1,
+                })
+            );
+            assert_eq!(
+                actual.next_generation,
+                self.location.iter().filter(|&&slot| slot != 0).count() as u64 + 1
+            );
+        }
+    }
+
+    fn apply(actual: &mut CleanupLedger, command: Command) -> bool {
+        match command {
+            Command::Acquire(slot) => actual.acquire(slot.into()).is_ok(),
+            Command::Move(from, into) => actual.move_owner(from.into(), into.into()).is_ok(),
+            Command::Transfer(slot) => {
+                let before = actual
+                    .live_resources()
+                    .iter()
+                    .find(|r| r.owner == u32::from(slot))
+                    .copied();
+                match actual.transfer_committed(slot.into()) {
+                    Ok(resource) => {
+                        assert_eq!(Some(resource), before);
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }
+            Command::Drop(slot) => actual.begin_explicit_drop(slot.into()).is_ok(),
+            Command::Unwind => actual.begin_unwind().is_ok(),
+            Command::Cancel => actual.request_cancel().is_ok(),
+            Command::Next => actual.begin_next_drop().is_ok(),
+            Command::Ack(generation) => actual
+                .complete_drop(ResourceId {
+                    frame: 1,
+                    generation,
+                })
+                .is_ok(),
+            Command::Finish => actual.finish().is_ok(),
+        }
+    }
+
+    #[test]
+    fn actual_ledger_agrees_with_resource_indexed_fixed_point() {
+        let initial = Model {
+            phase: 0,
+            location: [0; 4],
+        };
+        let mut commands = vec![
+            Command::Unwind,
+            Command::Cancel,
+            Command::Next,
+            Command::Finish,
+        ];
+        for slot in 1..=3 {
+            commands.extend([
+                Command::Acquire(slot),
+                Command::Transfer(slot),
+                Command::Drop(slot),
+            ]);
+            for into in 1..=3 {
+                commands.push(Command::Move(slot, into));
+            }
+        }
+        for generation in 0..=5 {
+            commands.push(Command::Ack(generation));
+        }
+        let mut seen = BTreeSet::from([initial]);
+        let mut queue = VecDeque::from([(initial, Vec::<Command>::new())]);
+        let mut accepted = 0;
+        let mut denied = 0;
+        while let Some((model, path)) = queue.pop_front() {
+            for &command in &commands {
+                // The four-generation horizon bounds the oracle, not Rust.
+                if matches!(command, Command::Acquire(_)) && !model.location.contains(&0) {
+                    continue;
+                }
+                let mut actual = CleanupLedger::new(1).unwrap();
+                for &event in &path {
+                    assert!(apply(&mut actual, event));
+                }
+                model.compare(&actual);
+                let expected = model.step(command);
+                assert_eq!(
+                    apply(&mut actual, command),
+                    expected.is_some(),
+                    "{model:?} {command:?}"
+                );
+                if let Some(next) = expected {
+                    accepted += 1;
+                    next.compare(&actual);
+                    if seen.insert(next) {
+                        let mut history = path.clone();
+                        history.push(command);
+                        queue.push_back((next, history));
+                    }
+                } else {
+                    denied += 1;
+                    model.compare(&actual);
+                }
+            }
+        }
+        assert!(seen.len() > 100 && accepted > 100 && denied > 100);
+        println!(
+            "CLEANUP_LEDGER_DIFFERENTIAL states={} accepted={accepted} denied={denied}",
+            seen.len()
+        );
+    }
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+
+    #[test]
+    fn cancel_during_explicit_destructor_preserves_pending_identity() {
+        let mut ledger = CleanupLedger::new(1).unwrap();
+        let oldest = ledger.acquire(1).unwrap();
+        let newest = ledger.acquire(2).unwrap();
+        assert_eq!(ledger.begin_explicit_drop(1).unwrap().id, oldest);
+        ledger.request_cancel().unwrap();
+        ledger.request_cancel().unwrap();
+        assert_eq!(ledger.begin_next_drop(), Err(Error::DropPending));
+        assert_eq!(ledger.finish(), Err(Error::DropPending));
+        assert_eq!(ledger.acquire(3), Err(Error::WrongPhase));
+        assert_eq!(ledger.complete_drop(newest), Err(Error::WrongDrop));
+        ledger.complete_drop(oldest).unwrap();
+        assert_eq!(ledger.complete_drop(oldest), Err(Error::WrongDrop));
+        assert_eq!(ledger.begin_next_drop().unwrap().unwrap().id, newest);
+        ledger.request_cancel().unwrap();
+        assert_eq!(ledger.finish(), Err(Error::DropPending));
+        ledger.complete_drop(newest).unwrap();
+        ledger.finish().unwrap();
+        assert_eq!(ledger.request_cancel(), Err(Error::WrongPhase));
     }
 }
