@@ -512,6 +512,63 @@ mod order_tests {
         );
     }
 
+    // Independent bounded oracle: enumerate all ordered subsets of three
+    // owners and every possible global destruction order. No graph/topological
+    // sorting is used in the oracle.
+    #[test]
+    fn static_order_agrees_with_exhaustive_three_owner_path_oracle() {
+        let paths = [
+            vec![],
+            vec![1],
+            vec![2],
+            vec![3],
+            vec![1, 2],
+            vec![1, 3],
+            vec![2, 1],
+            vec![2, 3],
+            vec![3, 1],
+            vec![3, 2],
+            vec![1, 2, 3],
+            vec![1, 3, 2],
+            vec![2, 1, 3],
+            vec![2, 3, 1],
+            vec![3, 1, 2],
+            vec![3, 2, 1],
+        ];
+        let permutations = &paths[10..];
+        let respects = |order: &[OwnerId], path: &[OwnerId]| {
+            let filtered: Vec<_> = order
+                .iter()
+                .copied()
+                .filter(|owner| path.contains(owner))
+                .collect();
+            filtered.iter().copied().eq(path.iter().rev().copied())
+        };
+        // Every set of up to three possible acquisition histories (including
+        // empty histories), with repetitions collapsed by BTreeSet.
+        for a in 0..paths.len() {
+            for b in a..paths.len() {
+                for c in b..paths.len() {
+                    let histories =
+                        BTreeSet::from([paths[a].clone(), paths[b].clone(), paths[c].clone()]);
+                    let expected = permutations
+                        .iter()
+                        .any(|order| histories.iter().all(|path| respects(order, path)));
+                    let actual = static_exit_order(&histories);
+                    if expected {
+                        let order = actual.unwrap();
+                        let union: BTreeSet<_> = histories.iter().flatten().copied().collect();
+                        assert_eq!(order.len(), union.len());
+                        assert_eq!(order.iter().copied().collect::<BTreeSet<_>>(), union);
+                        assert!(histories.iter().all(|path| respects(&order, path)));
+                    } else {
+                        assert_eq!(actual, Err("E_DROP_ORDER_PATH_DEPENDENT"));
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn compatible_partial_orders_have_a_common_cleanup_order() {
         let paths = BTreeSet::from([vec![1, 2], vec![2, 3], vec![1, 3]]);
