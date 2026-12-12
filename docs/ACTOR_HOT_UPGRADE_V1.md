@@ -101,3 +101,52 @@ artifact's memory is freed only when nothing can still execute it.
 - Runtimes implement the fenced protocol with real storage tokens and
   generation-bound references, with executable refinement tests against this
   model.
+
+## 3. Field-level state migration (`plan_state_migration`)
+
+The input is the deploy descriptor's canonical state string, the one
+`state_schema_id` hashes. Compilers emit it (llvm #2145):
+
+```
+atto.actor.state.v1|<Type>|<idx>:<name>:<type>:<mut|let>|...
+```
+
+| Change | Step | Note |
+|---|---|---|
+| same name, same type | `Carry` (by name; the index may move) | automatic |
+| new name | `Initialize` from the new field initializer | automatic |
+| removed name | `Drop`; `owned: true` for non-scalars | The migrator runs the drop plan before releasing the old heap (zero-GC). |
+| same name, new type | `NeedsHandler` | an explicit handler is required |
+
+**Rollback.** `rollback_automatic` is true only when nothing the old version
+wrote was dropped or retyped. After a migration the runtime keeps no copy of
+the old heap, so in every other case rollback needs a reverse handler; the
+runtime reports this as `RollbackUnavailable`. These rules were agreed with
+the native heap migrator (llvm #2146, `atto_actor_heap_migrate_v1`), which
+also refuses to migrate while any loan or temporary is live. That refusal is
+the runtime counterpart of I3 and of "no borrows across the seam".
+
+## 4. Correct-by-construction protocols (`session_v1`)
+
+This section is inspired by [Par](https://github.com/faiface/par-lang) and
+Wadler's *Propositions as Sessions*. In Par, linear types enforce session
+types, and a tree-shaped communication structure rules out deadlocks.
+AttoLang adapts that to actors:
+
+- **Session types.** A conversation is a sequence of `Send`, `Recv`,
+  `Choose`, `Offer`, `End` and `Rec`/`Var` steps. Payloads carry their
+  ownership `Mode`, so message linearity is the same accounting as the
+  zero-GC drop plan.
+- **Duality and compatibility.** A client and an actor can talk without
+  getting stuck when `client <: dual(actor)`.
+- **Hot swap by construction.** `substitutable(new, old)` is Gay–Hole session
+  subtyping. The new version may **offer more** branches and **choose fewer**,
+  but payload ownership must match exactly. Adding a branch is a safe upgrade;
+  rolling back past it is rejected (`E_SESSION_MISSING_OFFER`).
+- **Guarded recursion.** Every loop of a long-lived actor protocol must pass
+  through a communication step (`E_SESSION_UNGUARDED_RECURSION`).
+- **Tree-shaped topology.** `acyclic_topology` rejects cyclic session links
+  between actors, because a cycle is the precondition for a circular wait.
+
+Session subtyping is the finer-grained successor to the message-set check in
+section 1, for actors whose protocol is declared as a session type.
