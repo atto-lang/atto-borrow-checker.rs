@@ -141,17 +141,35 @@ fn lower(program: &Program) -> Option<Result<Lowered, Diagnostic>> {
                         }
                     }
                 }
-                Op::ReadThrough { owner, loan } | Op::WriteThrough { owner, loan } => {
+                Op::ReadThrough { owner, .. } | Op::WriteThrough { owner, .. } => {
                     referenced.insert(owner);
-                    if loan_owner.get(&loan).is_some_and(|o| *o != owner) {
-                        return None;
-                    }
                 }
                 Op::EndBorrow { .. } | Op::Suspend | Op::Return => {}
                 _ => return None, // outside the lowered subset
             }
         }
     }
+    // The cyclic operation retains only LoanId, not the source owner.
+    // Validate the complete definition census before erasing that operand.
+    // A block vector is not execution order; definitions can occur later
+    // in the vector even when they dominate the use in the CFG.
+    let ordered_blocks: BTreeMap<_, _> =
+        program.blocks.iter().map(|block| (block.id, block)).collect();
+    for block in ordered_blocks.values() {
+        for (index, op) in block.operations.iter().enumerate() {
+            let (owner, loan, code) = match *op {
+                Op::ReadThrough { owner, loan } => {
+                    (owner, loan, "E_LOAN_NOT_ACTIVE_OR_WRONG_OWNER")
+                }
+                Op::WriteThrough { owner, loan } => (owner, loan, "E_MUT_LOAN_REQUIRED"),
+                _ => continue,
+            };
+            if loan_owner.get(&loan).is_some_and(|o| *o != owner) {
+                return Some(Err(diag(code, block.id, index)));
+            }
+        }
+    }
+
     // Destinations inherit the source's facts (V0 Move/Copy semantics).
     // Bounded: each pass either adds a destination or stops.
     for _ in 0..=traits.len() + introduced.len() {
