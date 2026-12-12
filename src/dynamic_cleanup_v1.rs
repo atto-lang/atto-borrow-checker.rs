@@ -477,7 +477,12 @@ mod differential_tests {
             phase: 0,
             location: [0; 4],
         };
-        let mut commands = vec![Command::Unwind, Command::Cancel, Command::Next, Command::Finish];
+        let mut commands = vec![
+            Command::Unwind,
+            Command::Cancel,
+            Command::Next,
+            Command::Finish,
+        ];
         for slot in 1..=3 {
             commands.extend([
                 Command::Acquire(slot),
