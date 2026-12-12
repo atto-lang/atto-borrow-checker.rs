@@ -315,3 +315,205 @@ mod tests {
         assert!(ledger.live_resources().is_empty());
     }
 }
+
+#[cfg(test)]
+mod differential_tests {
+    use super::*;
+    use std::collections::{BTreeSet, VecDeque};
+
+    // Independent resource-indexed oracle. A generation's location is
+    // unissued (0), an owner slot (1..=3), pending (4), destroyed (5),
+    // or transferred (6). Array position, not a mutable stack, defines age.
+    #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+    struct Model {
+        phase: u8,
+        location: [u8; 4],
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Command {
+        Acquire(u8),
+        Move(u8, u8),
+        Transfer(u8),
+        Drop(u8),
+        Unwind,
+        Next,
+        Ack(u64),
+        Finish,
+    }
+
+    impl Model {
+        fn step(mut self, command: Command) -> Option<Self> {
+            let pending = self.location.iter().position(|&x| x == 4);
+            let running = self.phase == 0 && pending.is_none();
+            let owner = |slot| self.location.iter().position(|&x| x == slot);
+            match command {
+                Command::Acquire(slot) if running && owner(slot).is_none() => {
+                    let index = owner(0)?;
+                    self.location[index] = slot;
+                }
+                Command::Move(from, into) if running && owner(into).is_none() => {
+                    let index = owner(from)?;
+                    self.location[index] = into;
+                }
+                Command::Transfer(slot) if running => {
+                    let index = owner(slot)?;
+                    self.location[index] = 6;
+                }
+                Command::Drop(slot) if running => {
+                    let index = owner(slot)?;
+                    self.location[index] = 4;
+                }
+                Command::Unwind if running => self.phase = 1,
+                Command::Next if self.phase == 1 && pending.is_none() => {
+                    if let Some(index) = self.location.iter().rposition(|&x| (1..=3).contains(&x)) {
+                        self.location[index] = 4;
+                    }
+                }
+                Command::Ack(generation)
+                    if pending.map(|i| i as u64 + 1) == Some(generation) =>
+                {
+                    self.location[pending?] = 5;
+                }
+                Command::Finish
+                    if self.phase == 1
+                        && pending.is_none()
+                        && !self.location.iter().any(|x| (1..=3).contains(x)) =>
+                {
+                    self.phase = 2;
+                }
+                _ => return None,
+            }
+            Some(self)
+        }
+
+        fn compare(self, actual: &CleanupLedger) {
+            let phase = match self.phase {
+                0 => Phase::Running,
+                1 => Phase::Unwinding,
+                2 => Phase::Retired,
+                _ => unreachable!(),
+            };
+            assert_eq!(actual.phase, phase);
+            let expected: Vec<_> = self
+                .location
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| (1..=3).contains(*slot))
+                .map(|(i, &slot)| Resource {
+                    owner: u32::from(slot),
+                    id: ResourceId {
+                        frame: 1,
+                        generation: i as u64 + 1,
+                    },
+                })
+                .collect();
+            assert_eq!(actual.live_resources(), expected);
+            let pending = self.location.iter().position(|&slot| slot == 4);
+            assert_eq!(
+                actual.pending.map(|r| r.id),
+                pending.map(|i| ResourceId {
+                    frame: 1,
+                    generation: i as u64 + 1,
+                })
+            );
+            assert_eq!(
+                actual.next_generation,
+                self.location.iter().filter(|&&slot| slot != 0).count() as u64 + 1
+            );
+        }
+    }
+
+    fn apply(actual: &mut CleanupLedger, command: Command) -> bool {
+        match command {
+            Command::Acquire(slot) => actual.acquire(slot.into()).is_ok(),
+            Command::Move(from, into) => actual.move_owner(from.into(), into.into()).is_ok(),
+            Command::Transfer(slot) => {
+                let before = actual
+                    .live_resources()
+                    .iter()
+                    .find(|r| r.owner == u32::from(slot))
+                    .copied();
+                match actual.transfer_committed(slot.into()) {
+                    Ok(resource) => {
+                        assert_eq!(Some(resource), before);
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }
+            Command::Drop(slot) => actual.begin_explicit_drop(slot.into()).is_ok(),
+            Command::Unwind => actual.begin_unwind().is_ok(),
+            Command::Next => actual.begin_next_drop().is_ok(),
+            Command::Ack(generation) => actual
+                .complete_drop(ResourceId {
+                    frame: 1,
+                    generation,
+                })
+                .is_ok(),
+            Command::Finish => actual.finish().is_ok(),
+        }
+    }
+
+    #[test]
+    fn actual_ledger_agrees_with_resource_indexed_fixed_point() {
+        let initial = Model {
+            phase: 0,
+            location: [0; 4],
+        };
+        let mut commands = vec![Command::Unwind, Command::Next, Command::Finish];
+        for slot in 1..=3 {
+            commands.extend([
+                Command::Acquire(slot),
+                Command::Transfer(slot),
+                Command::Drop(slot),
+            ]);
+            for into in 1..=3 {
+                commands.push(Command::Move(slot, into));
+            }
+        }
+        for generation in 0..=5 {
+            commands.push(Command::Ack(generation));
+        }
+        let mut seen = BTreeSet::from([initial]);
+        let mut queue = VecDeque::from([(initial, Vec::<Command>::new())]);
+        let mut accepted = 0;
+        let mut denied = 0;
+        while let Some((model, path)) = queue.pop_front() {
+            for &command in &commands {
+                // The four-generation horizon bounds the oracle, not Rust.
+                if matches!(command, Command::Acquire(_)) && !model.location.contains(&0) {
+                    continue;
+                }
+                let mut actual = CleanupLedger::new(1).unwrap();
+                for &event in &path {
+                    assert!(apply(&mut actual, event));
+                }
+                model.compare(&actual);
+                let expected = model.step(command);
+                assert_eq!(
+                    apply(&mut actual, command),
+                    expected.is_some(),
+                    "{model:?} {command:?}"
+                );
+                if let Some(next) = expected {
+                    accepted += 1;
+                    next.compare(&actual);
+                    if seen.insert(next) {
+                        let mut history = path.clone();
+                        history.push(command);
+                        queue.push_back((next, history));
+                    }
+                } else {
+                    denied += 1;
+                    model.compare(&actual);
+                }
+            }
+        }
+        assert!(seen.len() > 100 && accepted > 100 && denied > 100);
+        println!(
+            "CLEANUP_LEDGER_DIFFERENTIAL states={} accepted={accepted} denied={denied}",
+            seen.len()
+        );
+    }
+}
