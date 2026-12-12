@@ -370,9 +370,7 @@ mod differential_tests {
                         self.location[index] = 4;
                     }
                 }
-                Command::Ack(generation)
-                    if pending.map(|i| i as u64 + 1) == Some(generation) =>
-                {
+                Command::Ack(generation) if pending.map(|i| i as u64 + 1) == Some(generation) => {
                     self.location[pending?] = 5;
                 }
                 Command::Finish
