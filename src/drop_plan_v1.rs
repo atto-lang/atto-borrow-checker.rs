@@ -115,6 +115,8 @@ struct Facts {
     copy: BTreeSet<OwnerId>,
     transferred: BTreeSet<OwnerId>,
     regions: BTreeSet<SharedRegionId>,
+    /// Owners released by a DropIfOwned while only MAY-owned (in-loop flags).
+    flagged_inline: BTreeSet<OwnerId>,
 }
 
 fn introduce(facts: &mut Facts, owner: OwnerId, is_copy: bool) {
@@ -176,6 +178,14 @@ fn apply(op: &Op, state: &mut State, facts: &mut Facts) -> Result<(), &'static s
             state.own(into);
         }
         Op::Drop { owner } => state.release(owner),
+        // MAY-but-not-MUST owned here: the release is guarded by the owner's
+        // runtime drop flag. Monotone under the fixpoint (MAY grows, MUST shrinks).
+        Op::DropIfOwned { owner } => {
+            if state.may.contains(&owner) && !state.must.contains(&owner) {
+                facts.flagged_inline.insert(owner);
+            }
+            state.release(owner);
+        }
         Op::TaskCaptureMove { owner } | Op::ActorSendMove { owner } => {
             facts.transferred.insert(owner);
             state.release(owner);
@@ -279,6 +289,10 @@ fn hybrid_exit_orders(
                         .position(|&o| o == owner)
                         .ok_or("E_DROP_ORDER_STATE")?;
                     live.remove(position);
+                }
+                Op::DropIfOwned { owner } => {
+                    // Path-sensitive: present on this path means owned here.
+                    live.retain(|&o| o != owner);
                 }
                 Op::Read { .. }
                 | Op::Write { .. }
@@ -457,7 +471,7 @@ pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
         hybrid_exit_orders(program, &index, entry, &facts.copy)?
     };
     let mut exit_drops = BTreeMap::new();
-    let mut flagged_owners = BTreeSet::new();
+    let mut flagged_owners = facts.flagged_inline.clone();
     for (i, block) in program.blocks.iter().enumerate() {
         if !block.successors.is_empty() {
             continue;

@@ -547,6 +547,9 @@ pub fn decode_op(value: &Json, at: &str) -> Result<WireOp, WireError> {
         "Drop" => Op::Drop {
             owner: f.u32("owner")?,
         },
+        "DropIfOwned" => Op::DropIfOwned {
+            owner: f.u32("owner")?,
+        },
         "Freeze" => Op::Freeze {
             from: f.u32("from")?,
             into: f.u32("into")?,
@@ -714,6 +717,7 @@ pub fn encode_op(op: &Op) -> Json {
             ("graphProven", b(graph_proven)),
         ],
         Op::Drop { owner } => vec![("op", s("Drop")), ("owner", n(owner))],
+        Op::DropIfOwned { owner } => vec![("op", s("DropIfOwned")), ("owner", n(owner))],
         Op::Freeze {
             from,
             into,

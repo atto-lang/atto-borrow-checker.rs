@@ -159,7 +159,7 @@ pub fn project(
                         return Err(BridgeError::Invalid("E_DIAGNOSTIC_LOAN_BUDGET"));
                     }
                 }
-                Op::Write { .. } | Op::Drop { .. } => {
+                Op::Write { .. } | Op::Drop { .. } | Op::DropIfOwned { .. } => {
                     invalidating_operations += 1;
                 }
                 _ => {}
@@ -283,7 +283,7 @@ pub fn project(
                     }
                     point.kill.push(loan);
                 }
-                Op::Write { .. } | Op::Drop { .. } => {
+                Op::Write { .. } | Op::Drop { .. } | Op::DropIfOwned { .. } => {
                     if row.borrow_origin.is_some() {
                         return Err(BridgeError::Invalid("E_DIAGNOSTIC_BORROW_ORIGIN"));
                     }

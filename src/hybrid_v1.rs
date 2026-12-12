@@ -129,6 +129,7 @@ fn lower(program: &Program) -> Option<Result<Lowered, Diagnostic>> {
                 Op::Read { owner }
                 | Op::Write { owner }
                 | Op::Drop { owner }
+                | Op::DropIfOwned { owner }
                 | Op::TaskCaptureMove { owner }
                 | Op::ActorSendMove { owner } => {
                     referenced.insert(owner);
@@ -262,6 +263,7 @@ fn lower(program: &Program) -> Option<Result<Lowered, Diagnostic>> {
                     push(cyclic_v1::Op::Reinitialize(place(into)));
                 }
                 Op::Drop { owner } => push(cyclic_v1::Op::Drop(place(owner))),
+                Op::DropIfOwned { owner } => push(cyclic_v1::Op::DropIfOwned(place(owner))),
                 Op::Suspend => push(cyclic_v1::Op::Suspend),
                 Op::TaskCaptureMove { owner } | Op::ActorSendMove { owner } => {
                     push(cyclic_v1::Op::Transfer(place(owner)))
