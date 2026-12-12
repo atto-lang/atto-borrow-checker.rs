@@ -99,6 +99,9 @@ pub enum Op {
     Move(Place),
     Copy(Place),
     Drop(Place),
+    /// Whole-root drop-if-owned: releases a MAY-owned root (runtime drop
+    /// flag). Afterwards the root is definitely moved.
+    DropIfOwned(Place),
     Reinitialize(Place),
     Borrow {
         loan: u32,
@@ -230,6 +233,7 @@ fn place_of(op: &Op) -> Option<&Place> {
         | Op::Move(p)
         | Op::Copy(p)
         | Op::Drop(p)
+        | Op::DropIfOwned(p)
         | Op::Reinitialize(p)
         | Op::Transfer(p)
         | Op::Borrow { place: p, .. } => Some(p),
@@ -460,6 +464,31 @@ fn apply(
             }
             state.maybe_moved.retain(|m| !overlaps(p, m, ranges));
             state.definitely_moved.retain(|m| !overlaps(p, m, ranges));
+        }
+        Op::DropIfOwned(p) => {
+            if !p.fields.is_empty() {
+                return Err(error(
+                    Code::InvalidIr,
+                    "drop-if-owned needs a whole root (one flag per root)",
+                ));
+            }
+            if state
+                .maybe_moved
+                .iter()
+                .any(|m| m != p && p.is_prefix_of(m))
+            {
+                return Err(error(
+                    Code::UseAfterMove,
+                    "drop-if-owned of a possibly partially moved root",
+                ));
+            }
+            if state.loan_overlap(p, ranges) {
+                return Err(error(
+                    Code::LoanConflict,
+                    "drop-if-owned overlaps an active loan",
+                ));
+            }
+            state.mark_moved(p.clone());
         }
         Op::Move(p) | Op::Drop(p) | Op::Transfer(p) => {
             if let Op::Transfer(_) = op {

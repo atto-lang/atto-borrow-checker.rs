@@ -37,6 +37,15 @@ Each function is classified as one of:
 | `REGION_MANAGED` | creates frozen (`PublishFrozen`), guarded (`PromoteGuarded`) or weak shared regions | deterministic region/refcount reclamation, not a tracing GC |
 | no plan | canonically rejected, or not exported | the backend must fail closed (no codegen) or fall back explicitly |
 
+Guarded drops also occur inside a function body. The canonical op
+`DropIfOwned { owner }` releases an owner only on paths where it is still
+owned, and leaves it definitely not owned. The typical case is a loop-local
+that the body consumed on some paths only: the next iteration must
+re-initialize it, so it has to be released exactly at the loop-scope end. When
+the owner is only MAY-owned there, the plan adds it to `flaggedOwners`, so
+the function is `STATIC_WITH_FLAGS` (one bit, still zero-GC). A partially
+moved root, a live loan or a never-introduced owner fails closed.
+
 **Trust boundary.** The plan is only as complete as the exported graph. A
 backend can rely on it for zero-GC codegen only when its export is complete
 for the function: no `mirUnavailable`, and an independent instruction census

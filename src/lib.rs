@@ -152,6 +152,13 @@ pub enum Op {
     Drop {
         owner: OwnerId,
     },
+    /// Drop-if-owned: release the owner on paths where it is still owned and
+    /// do nothing where it was already consumed. A backend lowers it to a
+    /// one-bit runtime drop flag (STATIC_WITH_FLAGS, still zero-GC). Afterwards
+    /// the owner is definitely not owned. The owner must have been introduced.
+    DropIfOwned {
+        owner: OwnerId,
+    },
     /// Consume an exclusive owner into a deeply immutable, distinct owner.
     /// The compiler must independently validate the entire reachable graph.
     Freeze {
@@ -329,6 +336,7 @@ fn shadow_kind(op: &Op) -> (&'static str, Option<OwnerId>) {
         Op::Copy { from, .. } => ("COPY", Some(from)),
         Op::DeepCopy { from, .. } => ("DEEP_COPY", Some(from)),
         Op::Drop { owner } => ("DROP", Some(owner)),
+        Op::DropIfOwned { owner } => ("DROP_IF_OWNED", Some(owner)),
         Op::Freeze { from, .. } => ("FREEZE", Some(from)),
         Op::PinStorage { owner, .. } => ("PIN_STORAGE", Some(owner)),
         Op::RelocateStorage { owner } => ("RELOCATE_STORAGE", Some(owner)),
@@ -440,6 +448,7 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
         | Op::WriteThrough { owner, .. }
         | Op::CopyThrough { owner, .. }
         | Op::Drop { owner }
+        | Op::DropIfOwned { owner }
         | Op::PinStorage { owner, .. }
         | Op::RelocateStorage { owner }
         | Op::TaskCaptureCopy { owner }
@@ -766,6 +775,17 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
                 return Err(bad("E_BORROW_CONFLICT"));
             }
             state.live.remove(&owner);
+        }
+        Op::DropIfOwned { owner } => {
+            if !state.ever_owned.contains(&owner) {
+                return Err(bad("E_USE_AFTER_MOVE_OR_DROP"));
+            }
+            if is_live(state, owner) {
+                if has_any_loan(state, owner) {
+                    return Err(bad("E_BORROW_CONFLICT"));
+                }
+                state.live.remove(&owner);
+            }
         }
         Op::Freeze {
             from,
