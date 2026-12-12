@@ -681,9 +681,11 @@ fn release_cross_check_requires_a_decision_for_every_record() {
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stdout).contains("\"class\":\"OUT_OF_SCOPE\""));
 
-    let output = run(&agreement, &["--allow-stricter", "--require-agreement"]);
+    // Argument rejection precedes stdin consumption; do not race child exit.
+    let output = run("", &["--allow-stricter", "--require-agreement"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("conflicts with --allow-stricter"));
+    assert!(output.stdout.is_empty());
 }
 
 #[test]
