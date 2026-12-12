@@ -45,6 +45,8 @@ jobs:
             diff -u "$d/$name.expected" "$d/$name.out"
             cat "$d/$name.out"
           }
+          timeout 60s node research/2026-12/dynamic-cleanup-model.mjs > "$d/cleanup.json"
+          node -e 'const x=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(x.states!==1315 || x.accepted!==2863 || x.rejected!==20357 || x.retired!==15)process.exit(1); console.log(x)' "$d/cleanup.json"
           check_solver admission-cancel-order unsat unsat unsat unsat sat sat
           check_solver two-ticket-induction unsat unsat unsat sat sat
           git diff --exit-code HEAD --
