@@ -270,6 +270,21 @@ fn retyping_requires_an_explicit_handler() {
 }
 
 #[test]
+fn mutability_flip_is_a_carry_matching_the_native_heap() {
+    // Golden case agreed with the native heap migrators (llvm #2146, rs #1922):
+    // let<->mut with an unchanged type is a Carry; the new mutability comes
+    // from the new descriptor, and rollback stays automatic.
+    let v2 = "atto.actor.state.v1|Pricing|0:count:i64:let|1:cache:Map:mut|2:rate:i64:mut";
+    let plan = plan_state_migration(V1, v2).unwrap();
+    assert!(plan.automatic && plan.rollback_automatic);
+    assert!(plan
+        .steps
+        .iter()
+        .all(|s| matches!(s, FieldStep::Carry { .. })));
+    assert_eq!(plan.steps.len(), 3);
+}
+
+#[test]
 fn malformed_or_mismatched_descriptors_fail_closed() {
     assert_eq!(
         parse_state_schema("atto.actor.state.v2|P|0:a:i64:mut"),
