@@ -26,6 +26,7 @@ pub mod actor_state_runtime_v1;
 pub mod atto_compiler_cfg_bridge_v1;
 pub mod checked_handle_cfg;
 pub mod checked_handle_v1;
+pub mod dynamic_cleanup_v1;
 /// Checked layout geometry only; does not authorize dynamic index loans.
 pub mod index_loan_ranges_v1;
 /// Named lt! a binders and inferred lexical argument-borrow region checks.
