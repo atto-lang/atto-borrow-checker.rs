@@ -210,3 +210,85 @@ fn a_single_generation_is_trivially_safe() {
         None
     );
 }
+
+// ---------------------------------------------------------------------------
+// Field-level state migration (deploy descriptor canonical string)
+// ---------------------------------------------------------------------------
+
+use atto_borrow_checker::actor_upgrade_v1::{parse_state_schema, plan_state_migration, FieldStep};
+
+const V1: &str = "atto.actor.state.v1|Pricing|0:count:i64:mut|1:cache:Map:mut|2:rate:i64:let";
+
+#[test]
+fn additive_upgrade_carries_fields_initializes_new_ones_and_rolls_back() {
+    let v2 =
+        "atto.actor.state.v1|Pricing|0:count:i64:mut|1:cache:Map:mut|2:rate:i64:let|3:hits:i64:mut";
+    let plan = plan_state_migration(V1, v2).unwrap();
+    assert!(plan.automatic && plan.rollback_automatic);
+    assert!(plan.steps.contains(&FieldStep::Initialize {
+        name: "hits".into(),
+        to: 3
+    }));
+    assert_eq!(
+        plan.steps
+            .iter()
+            .filter(|s| matches!(s, FieldStep::Carry { .. }))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn removed_owned_fields_must_be_dropped_and_block_automatic_rollback() {
+    let v2 = "atto.actor.state.v1|Pricing|0:count:i64:mut|1:rate:i64:let";
+    let plan = plan_state_migration(V1, v2).unwrap();
+    assert!(plan.automatic);
+    assert!(!plan.rollback_automatic, "old data is destroyed by migrate");
+    assert!(plan.steps.contains(&FieldStep::Drop {
+        name: "cache".into(),
+        from: 1,
+        owned: true
+    }));
+    // A moved index is still a carry (by name), not a drop.
+    assert!(plan.steps.contains(&FieldStep::Carry {
+        name: "rate".into(),
+        from: 2,
+        to: 1
+    }));
+}
+
+#[test]
+fn retyping_requires_an_explicit_handler() {
+    let v2 = "atto.actor.state.v1|Pricing|0:count:f64:mut|1:cache:Map:mut|2:rate:i64:let";
+    let plan = plan_state_migration(V1, v2).unwrap();
+    assert!(!plan.automatic && !plan.rollback_automatic);
+    assert!(plan.steps.contains(&FieldStep::NeedsHandler {
+        name: "count".into(),
+        from_ty: "i64".into(),
+        to_ty: "f64".into(),
+    }));
+}
+
+#[test]
+fn malformed_or_mismatched_descriptors_fail_closed() {
+    assert_eq!(
+        parse_state_schema("atto.actor.state.v2|P|0:a:i64:mut"),
+        Err("E_STATE_SCHEMA_VERSION")
+    );
+    assert_eq!(
+        parse_state_schema("atto.actor.state.v1|P|0:a:i64"),
+        Err("E_STATE_SCHEMA_FIELD")
+    );
+    assert_eq!(
+        parse_state_schema("atto.actor.state.v1|P|0:a:i64:var"),
+        Err("E_STATE_SCHEMA_FIELD")
+    );
+    assert_eq!(
+        parse_state_schema("atto.actor.state.v1|P|0:a:i64:mut|0:b:i64:mut"),
+        Err("E_STATE_SCHEMA_DUPLICATE")
+    );
+    assert_eq!(
+        plan_state_migration(V1, "atto.actor.state.v1|Inventory|0:count:i64:mut"),
+        Err("E_UPGRADE_STATE_ACTOR_TYPE")
+    );
+}

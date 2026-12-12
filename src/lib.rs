@@ -1384,3 +1384,8 @@ pub mod master_dual_v1;
 /// replaceable actor seams and an exhaustive generation-fenced handover model
 /// (whitepaper 69).
 pub mod actor_upgrade_v1;
+
+/// Correct-by-construction actor protocols (inspired by Par / Wadler's
+/// "Propositions as Sessions"): session types, duality, Gay-Hole subtyping
+/// for hot swap, guarded recursion, tree-shaped topologies.
+pub mod session_v1;

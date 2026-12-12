@@ -467,3 +467,184 @@ pub fn check_handover(protocol: Protocol, bounds: &Bounds) -> HandoverReport {
         violation: None,
     };
 }
+
+// ---------------------------------------------------------------------------
+// 3. Field-level state migration (hot upgrade with state)
+// ---------------------------------------------------------------------------
+//
+// Keyed on the deploy descriptor's canonical state string, the input that
+// `state_schema_id` hashes (FNV-1a), as emitted by the compilers (llvm #2145):
+//
+//   atto.actor.state.v1|<Type>|<idx>:<name>:<type>:<mut|let>|...
+//
+// Rules agreed with the native heap migrator (llvm #2146,
+// `atto_actor_heap_migrate_v1`):
+// - same name and type: carried over;
+// - new name: initialized from the new version's field initializer;
+// - removed name: dropped, and an owned (non-scalar) value must run its drop
+//   (zero-GC: the migrator calls the drop plan before releasing the old heap);
+// - same name, different type: needs an explicit migration handler.
+// The runtime does not keep the old heap after migrating, so rollback is
+// automatic only if nothing the old version wrote was dropped or retyped.
+
+/// One field of an actor's sealed state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateField {
+    pub index: u32,
+    pub name: String,
+    pub ty: String,
+    pub mutable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateSchema {
+    pub actor_type: String,
+    pub fields: Vec<StateField>,
+}
+
+/// Parse `atto.actor.state.v1|<Type>|<idx>:<name>:<type>:<mut|let>|...`.
+pub fn parse_state_schema(text: &str) -> Result<StateSchema, &'static str> {
+    let mut parts = text.split('|');
+    if parts.next() != Some("atto.actor.state.v1") {
+        return Err("E_STATE_SCHEMA_VERSION");
+    }
+    let actor_type = parts
+        .next()
+        .filter(|t| !t.is_empty())
+        .ok_or("E_STATE_SCHEMA_TYPE")?;
+    let mut fields: Vec<StateField> = Vec::new();
+    for part in parts {
+        if part.is_empty() {
+            continue; // tolerate a trailing separator
+        }
+        let cols: Vec<&str> = part.split(':').collect();
+        let [idx, name, ty, binding] = cols[..] else {
+            return Err("E_STATE_SCHEMA_FIELD");
+        };
+        let index: u32 = idx.parse().map_err(|_| "E_STATE_SCHEMA_FIELD")?;
+        let mutable = match binding {
+            "mut" => true,
+            "let" => false,
+            _ => return Err("E_STATE_SCHEMA_FIELD"),
+        };
+        if name.is_empty() || ty.is_empty() {
+            return Err("E_STATE_SCHEMA_FIELD");
+        }
+        if fields.iter().any(|f| f.name == name || f.index == index) {
+            return Err("E_STATE_SCHEMA_DUPLICATE");
+        }
+        fields.push(StateField {
+            index,
+            name: name.to_string(),
+            ty: ty.to_string(),
+            mutable,
+        });
+    }
+    return Ok(StateSchema {
+        actor_type: actor_type.to_string(),
+        fields,
+    });
+}
+
+/// Scalars hold no heap storage; everything else is an owner to drop.
+pub fn is_scalar_type(ty: &str) -> bool {
+    return matches!(
+        ty,
+        "i8" | "i16"
+            | "i32"
+            | "i64"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "int"
+            | "uint"
+            | "bool"
+            | "f32"
+            | "f64"
+            | "float"
+            | "char"
+    );
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FieldStep {
+    Carry {
+        name: String,
+        from: u32,
+        to: u32,
+    },
+    Initialize {
+        name: String,
+        to: u32,
+    },
+    /// `owned`: the drop plan must release it before the old heap goes.
+    Drop {
+        name: String,
+        from: u32,
+        owned: bool,
+    },
+    /// Same name, different type: an explicit handler must convert it.
+    NeedsHandler {
+        name: String,
+        from_ty: String,
+        to_ty: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MigrationPlan {
+    pub steps: Vec<FieldStep>,
+    /// True when every step is automatic (no explicit handler needed).
+    pub automatic: bool,
+    /// Rollback after migrating: the old version can be restored from the new
+    /// state without a reverse handler (nothing it wrote was lost).
+    pub rollback_automatic: bool,
+}
+
+/// Derive the field-level migration from the old to the new state schema.
+pub fn plan_state_migration(old: &str, new: &str) -> Result<MigrationPlan, &'static str> {
+    let old = parse_state_schema(old)?;
+    let new = parse_state_schema(new)?;
+    if old.actor_type != new.actor_type {
+        return Err("E_UPGRADE_STATE_ACTOR_TYPE");
+    }
+    let mut steps = Vec::new();
+    for f in &old.fields {
+        match new.fields.iter().find(|n| n.name == f.name) {
+            Some(n) if n.ty == f.ty => steps.push(FieldStep::Carry {
+                name: f.name.clone(),
+                from: f.index,
+                to: n.index,
+            }),
+            Some(n) => steps.push(FieldStep::NeedsHandler {
+                name: f.name.clone(),
+                from_ty: f.ty.clone(),
+                to_ty: n.ty.clone(),
+            }),
+            None => steps.push(FieldStep::Drop {
+                name: f.name.clone(),
+                from: f.index,
+                owned: !is_scalar_type(&f.ty),
+            }),
+        }
+    }
+    for n in &new.fields {
+        if !old.fields.iter().any(|f| f.name == n.name) {
+            steps.push(FieldStep::Initialize {
+                name: n.name.clone(),
+                to: n.index,
+            });
+        }
+    }
+    let automatic = !steps
+        .iter()
+        .any(|s| matches!(s, FieldStep::NeedsHandler { .. }));
+    let rollback_automatic =
+        automatic && !steps.iter().any(|s| matches!(s, FieldStep::Drop { .. }));
+    return Ok(MigrationPlan {
+        steps,
+        automatic,
+        rollback_automatic,
+    });
+}
