@@ -619,3 +619,120 @@ mod boundary_identity_tests {
         assert_eq!(b.acquire(1), Err(Error::GenerationExhausted));
     }
 }
+
+#[cfg(test)]
+mod issued_interleaving_tests {
+    use super::*;
+
+    // All shuffles of two independently ordered eight-event lifecycles.
+    // Each frame has two generations, including cancellation during an
+    // explicit pending destructor. Only actually issued IDs are replayed.
+    const STEPS: usize = 8;
+
+    fn replay(schedule: &[usize], rejected: &mut usize, accepted: &mut usize) {
+        let mut ledgers = [
+            CleanupLedger::new(1).unwrap(),
+            CleanupLedger::new(2).unwrap(),
+        ];
+        let mut issued: [Vec<ResourceId>; 2] = [Vec::new(), Vec::new()];
+        let mut cursors = [0; 2];
+        for &which in schedule {
+            let ledger = &mut ledgers[which];
+            match cursors[which] {
+                0 => issued[which].push(ledger.acquire(1).unwrap()),
+                1 => issued[which].push(ledger.acquire(2).unwrap()),
+                2 => assert_eq!(ledger.begin_explicit_drop(1).unwrap().id, issued[which][0]),
+                3 => ledger.request_cancel().unwrap(),
+                4 => {
+                    ledger.complete_drop(issued[which][0]).unwrap();
+                    *accepted += 1;
+                }
+                5 => assert_eq!(
+                    ledger.begin_next_drop().unwrap().unwrap().id,
+                    issued[which][1]
+                ),
+                6 => {
+                    ledger.complete_drop(issued[which][1]).unwrap();
+                    *accepted += 1;
+                }
+                7 => ledger.finish().unwrap(),
+                _ => unreachable!(),
+            }
+            cursors[which] += 1;
+            // Probe every issued identity against both ledgers without
+            // consuming the one expected currently pending completion.
+            for (target, ledger) in ledgers.iter_mut().enumerate() {
+                let before = (
+                    ledger.phase,
+                    ledger.next_generation,
+                    ledger.live.clone(),
+                    ledger.pending,
+                );
+                for (source, ids) in issued.iter().enumerate() {
+                    for &id in ids {
+                        if target == source && before.3.map(|r| r.id) == Some(id) {
+                            continue;
+                        }
+                        assert_eq!(ledger.complete_drop(id), Err(Error::WrongDrop));
+                        assert_eq!(
+                            (
+                                ledger.phase,
+                                ledger.next_generation,
+                                ledger.live.clone(),
+                                ledger.pending,
+                            ),
+                            before
+                        );
+                        *rejected += 1;
+                    }
+                }
+            }
+        }
+        for ledger in ledgers {
+            assert_eq!(ledger.phase, Phase::Retired);
+            assert!(ledger.live.is_empty());
+            assert!(ledger.pending.is_none());
+        }
+    }
+
+    fn enumerate(
+        path: &mut Vec<usize>,
+        remaining: [usize; 2],
+        schedules: &mut usize,
+        rejected: &mut usize,
+        accepted: &mut usize,
+    ) {
+        if remaining == [0, 0] {
+            replay(path, rejected, accepted);
+            *schedules += 1;
+            return;
+        }
+        for which in 0..2 {
+            if remaining[which] != 0 {
+                let mut next = remaining;
+                next[which] -= 1;
+                path.push(which);
+                enumerate(path, next, schedules, rejected, accepted);
+                path.pop();
+            }
+        }
+    }
+
+    #[test]
+    fn all_two_frame_issued_identity_interleavings() {
+        let (mut schedules, mut rejected, mut accepted) = (0, 0, 0);
+        enumerate(
+            &mut Vec::new(),
+            [STEPS; 2],
+            &mut schedules,
+            &mut rejected,
+            &mut accepted,
+        );
+        assert_eq!(schedules, 12_870); // C(16, 8)
+        assert_eq!(accepted, schedules * 4);
+        assert!(rejected > schedules * 20);
+        println!(
+            "CLEANUP_ISSUED_INTERLEAVINGS schedules={schedules} accepted={accepted} rejected={rejected}"
+        );
+    }
+}
