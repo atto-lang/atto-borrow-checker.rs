@@ -354,7 +354,7 @@ mod differential_tests {
         Unwind,
         Cancel,
         Next,
-        Ack(u64),
+        Ack(u64, u64),
         Finish,
     }
 
@@ -387,7 +387,9 @@ mod differential_tests {
                         self.location[index] = 4;
                     }
                 }
-                Command::Ack(generation) if pending.map(|i| i as u64 + 1) == Some(generation) => {
+                Command::Ack(frame, generation)
+                    if frame == 1 && pending.map(|i| i as u64 + 1) == Some(generation) =>
+                {
                     self.location[pending?] = 5;
                 }
                 Command::Finish
@@ -461,11 +463,8 @@ mod differential_tests {
             Command::Unwind => actual.begin_unwind().is_ok(),
             Command::Cancel => actual.request_cancel().is_ok(),
             Command::Next => actual.begin_next_drop().is_ok(),
-            Command::Ack(generation) => actual
-                .complete_drop(ResourceId {
-                    frame: 1,
-                    generation,
-                })
+            Command::Ack(frame, generation) => actual
+                .complete_drop(ResourceId { frame, generation })
                 .is_ok(),
             Command::Finish => actual.finish().is_ok(),
         }
@@ -493,8 +492,11 @@ mod differential_tests {
                 commands.push(Command::Move(slot, into));
             }
         }
-        for generation in 0..=5 {
-            commands.push(Command::Ack(generation));
+        for frame in [0, 1, 2, u64::MAX] {
+            for generation in 0..=5 {
+                commands.push(Command::Ack(frame, generation));
+            }
+            commands.push(Command::Ack(frame, u64::MAX));
         }
         let mut seen = BTreeSet::from([initial]);
         let mut queue = VecDeque::from([(initial, Vec::<Command>::new())]);
@@ -563,5 +565,57 @@ mod cancel_tests {
         ledger.complete_drop(newest).unwrap();
         ledger.finish().unwrap();
         assert_eq!(ledger.request_cancel(), Err(Error::WrongPhase));
+    }
+}
+
+#[cfg(test)]
+mod boundary_identity_tests {
+    use super::*;
+
+    #[test]
+    fn exhausted_counter_and_foreign_frames_preserve_pending_debt() {
+        let mut a = CleanupLedger::new(1).unwrap();
+        let mut b = CleanupLedger::new(2).unwrap();
+        a.next_generation = u64::MAX - 1;
+        b.next_generation = u64::MAX - 1;
+        let local = a.acquire(1).unwrap();
+        let foreign = b.acquire(1).unwrap();
+        assert_eq!(local.generation, foreign.generation);
+        assert_ne!(local, foreign);
+        assert_eq!(a.next_generation, u64::MAX);
+        assert_eq!(a.acquire(2), Err(Error::GenerationExhausted));
+        assert_eq!(
+            a.live_resources(),
+            &[Resource {
+                owner: 1,
+                id: local
+            }]
+        );
+        a.begin_explicit_drop(1).unwrap();
+        b.begin_explicit_drop(1).unwrap();
+        a.request_cancel().unwrap();
+        let before = a.pending;
+        for id in [
+            foreign,
+            ResourceId {
+                frame: 1,
+                generation: 0,
+            },
+            ResourceId {
+                frame: 1,
+                generation: u64::MAX,
+            },
+        ] {
+            assert_eq!(a.complete_drop(id), Err(Error::WrongDrop));
+            assert_eq!(a.pending, before);
+            assert_eq!(a.finish(), Err(Error::DropPending));
+        }
+        a.complete_drop(local).unwrap();
+        assert_eq!(a.complete_drop(local), Err(Error::WrongDrop));
+        assert_eq!(a.next_generation, u64::MAX);
+        a.finish().unwrap();
+        assert_eq!(b.pending.unwrap().id, foreign);
+        b.complete_drop(foreign).unwrap();
+        assert_eq!(b.acquire(1), Err(Error::GenerationExhausted));
     }
 }
