@@ -641,10 +641,7 @@ mod issued_interleaving_tests {
             match cursors[which] {
                 0 => issued[which].push(ledger.acquire(1).unwrap()),
                 1 => issued[which].push(ledger.acquire(2).unwrap()),
-                2 => assert_eq!(
-                    ledger.begin_explicit_drop(1).unwrap().id,
-                    issued[which][0]
-                ),
+                2 => assert_eq!(ledger.begin_explicit_drop(1).unwrap().id, issued[which][0]),
                 3 => ledger.request_cancel().unwrap(),
                 4 => {
                     ledger.complete_drop(issued[which][0]).unwrap();
