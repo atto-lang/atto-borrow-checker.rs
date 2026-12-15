@@ -204,3 +204,100 @@ pub(crate) fn validate_and_lower(function: &MirFunction) -> Result<Program, MirE
         blocks,
     });
 }
+
+/// Independent wait-effect census for the restricted typed MIR profile.
+/// "MayWait" includes indirect calls, cleanup, FFI, admission and cooperation
+/// whenever they can suspend or block. It is not a claim of bounded completion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WaitEffect {
+    NoWait,
+    MayWait,
+    Unknown,
+}
+
+/// Bind the effect to its exact source node and position in the MIR CFG.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WaitSite {
+    pub block: u32,
+    pub ordinal: usize,
+    pub instruction_id: u64,
+    pub source_node_id: u64,
+    pub effect: WaitEffect,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WaitCensus {
+    pub producer: Producer,
+    pub sites: Vec<WaitSite>,
+}
+
+/// Trusted integration boundary. Implementations must compare an independently
+/// derived typed source/effect inventory, including implicit cleanup and
+/// transitive effects, against the complete lowered instruction inventory.
+/// Merely echoing the supplied rows or returning true is not evidence.
+pub trait WaitEvidenceResolver {
+    fn attest_complete(&mut self, function: &MirFunction, census: &WaitCensus) -> bool;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WaitCensusError {
+    Canonical(MirError),
+    Invalid(&'static str),
+    Site { instruction_id: u64, code: &'static str },
+}
+
+/// Does not widen the canonical paired-send MIR gate. A potentially waiting
+/// effect must occupy its own explicit Suspend event; combined ownership and
+/// wait operations require independently verified splitting and ordering.
+/// This conservative profile does not establish deadlock freedom, scheduler
+/// fairness, cancellation cleanup, or completeness of an untrusted producer.
+pub fn verify_mir_wait_census_v1(
+    function: &MirFunction,
+    census: &WaitCensus,
+    resolver: &mut dyn WaitEvidenceResolver,
+) -> Result<Proof, WaitCensusError> {
+    use std::collections::BTreeMap;
+
+    if census.sites.is_empty() || census.sites.len() > MAX_MIR_OPERATIONS {
+        return Err(WaitCensusError::Invalid("E_WAIT_CENSUS_BUDGET"));
+    }
+    if census.producer != function.producer {
+        return Err(WaitCensusError::Invalid("E_WAIT_CENSUS_PRODUCER"));
+    }
+    // No resolver invocation until canonical structural and ownership checks
+    // and the complete submitted effect inventory have passed.
+    let proof = verify_mir_paired_sends_v1(function).map_err(WaitCensusError::Canonical)?;
+    let mut sites = BTreeMap::new();
+    for site in &census.sites {
+        if site.instruction_id == 0 || sites.insert(site.instruction_id, site).is_some() {
+            return Err(WaitCensusError::Invalid("E_WAIT_CENSUS_DUPLICATE"));
+        }
+    }
+    for block in &function.blocks {
+        for (ordinal, instruction) in block.instructions.iter().enumerate() {
+            let id = instruction.instruction_id;
+            let error = |code| WaitCensusError::Site { instruction_id: id, code };
+            let site = sites.remove(&id).ok_or_else(|| error("E_WAIT_CENSUS_MISSING"))?;
+            if site.block != block.id
+                || site.ordinal != ordinal
+                || site.source_node_id != instruction.source_node_id
+            {
+                return Err(error("E_WAIT_CENSUS_SITE"));
+            }
+            if site.effect == WaitEffect::Unknown {
+                return Err(error("E_WAIT_EFFECT_UNKNOWN"));
+            }
+            let suspend = matches!(&instruction.operation, Op::Suspend);
+            if suspend != (site.effect == WaitEffect::MayWait) {
+                return Err(error("E_WAIT_EFFECT_LOWERING"));
+            }
+        }
+    }
+    if !sites.is_empty() {
+        return Err(WaitCensusError::Invalid("E_WAIT_CENSUS_EXTRA"));
+    }
+    if !resolver.attest_complete(function, census) {
+        return Err(WaitCensusError::Invalid("E_WAIT_CENSUS_UNATTESTED"));
+    }
+    Ok(proof)
+}
