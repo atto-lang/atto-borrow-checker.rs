@@ -147,6 +147,21 @@ impl CleanupLedger {
         Ok(())
     }
 
+    /// Cancellation can be latched during an in-flight explicit destructor.
+    /// This never acknowledges, restarts or discards the pending resource.
+    /// Further progress must await the original physical acknowledgment.
+    /// Repeated cancellation during unwind is idempotent.
+    pub fn request_cancel(&mut self) -> Result<(), Error> {
+        match self.phase {
+            Phase::Running => {
+                self.phase = Phase::Unwinding;
+                Ok(())
+            }
+            Phase::Unwinding => Ok(()),
+            Phase::Retired => Err(Error::WrongPhase),
+        }
+    }
+
     /// Begin destruction of the newest surviving dynamic acquisition.
     pub fn begin_next_drop(&mut self) -> Result<Option<Resource>, Error> {
         self.require_idle(Phase::Unwinding)?;
@@ -337,6 +352,7 @@ mod differential_tests {
         Transfer(u8),
         Drop(u8),
         Unwind,
+        Cancel,
         Next,
         Ack(u64),
         Finish,
@@ -365,6 +381,7 @@ mod differential_tests {
                     self.location[index] = 4;
                 }
                 Command::Unwind if running => self.phase = 1,
+                Command::Cancel if self.phase != 2 => self.phase = 1,
                 Command::Next if self.phase == 1 && pending.is_none() => {
                     if let Some(index) = self.location.iter().rposition(|&x| (1..=3).contains(&x)) {
                         self.location[index] = 4;
@@ -442,6 +459,7 @@ mod differential_tests {
             }
             Command::Drop(slot) => actual.begin_explicit_drop(slot.into()).is_ok(),
             Command::Unwind => actual.begin_unwind().is_ok(),
+            Command::Cancel => actual.request_cancel().is_ok(),
             Command::Next => actual.begin_next_drop().is_ok(),
             Command::Ack(generation) => actual
                 .complete_drop(ResourceId {
@@ -459,7 +477,12 @@ mod differential_tests {
             phase: 0,
             location: [0; 4],
         };
-        let mut commands = vec![Command::Unwind, Command::Next, Command::Finish];
+        let mut commands = vec![
+            Command::Unwind,
+            Command::Cancel,
+            Command::Next,
+            Command::Finish,
+        ];
         for slot in 1..=3 {
             commands.extend([
                 Command::Acquire(slot),
@@ -513,5 +536,32 @@ mod differential_tests {
             "CLEANUP_LEDGER_DIFFERENTIAL states={} accepted={accepted} denied={denied}",
             seen.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+
+    #[test]
+    fn cancel_during_explicit_destructor_preserves_pending_identity() {
+        let mut ledger = CleanupLedger::new(1).unwrap();
+        let oldest = ledger.acquire(1).unwrap();
+        let newest = ledger.acquire(2).unwrap();
+        assert_eq!(ledger.begin_explicit_drop(1).unwrap().id, oldest);
+        ledger.request_cancel().unwrap();
+        ledger.request_cancel().unwrap();
+        assert_eq!(ledger.begin_next_drop(), Err(Error::DropPending));
+        assert_eq!(ledger.finish(), Err(Error::DropPending));
+        assert_eq!(ledger.acquire(3), Err(Error::WrongPhase));
+        assert_eq!(ledger.complete_drop(newest), Err(Error::WrongDrop));
+        ledger.complete_drop(oldest).unwrap();
+        assert_eq!(ledger.complete_drop(oldest), Err(Error::WrongDrop));
+        assert_eq!(ledger.begin_next_drop().unwrap().unwrap().id, newest);
+        ledger.request_cancel().unwrap();
+        assert_eq!(ledger.finish(), Err(Error::DropPending));
+        ledger.complete_drop(newest).unwrap();
+        ledger.finish().unwrap();
+        assert_eq!(ledger.request_cancel(), Err(Error::WrongPhase));
     }
 }
