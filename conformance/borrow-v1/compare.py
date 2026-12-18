@@ -17,7 +17,7 @@ SCHEMA = "atto-borrow-differential-report/v1"
 PROFILE = {"mir-v0-acyclic", "mir-v1-envelope"}
 BACKENDS = {
     "canonical", "atto-source.rs", "atto-source.java", "atto-source.llvm",
-    "atto-source.net", "atto-source.wasm", "atto-source.forge",
+    "atto-source.net", "atto-runtime.wasm", "atto-source.forge",
     "atto-source.cranelift", "atto-source.js", "atto-source.hdl",
     "atto-source.atto", "atto-source.realtime",
 }
