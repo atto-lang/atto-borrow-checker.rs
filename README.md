@@ -90,6 +90,37 @@ The standalone `polonius_facts_v1` module adds bounded, point-sensitive loan fac
 
 Intended command: `atto borrow-check`; v1 records built-in orchestration owned by the launcher with this Rust component as the canonical independent verifier. The launcher documents the draft form `atto borrow-check program.atto`; qualification requires the actual compiler CFG export and independent verifier. The standalone verifier does not imply an installed launcher component or portable full-program ownership proof.
 
+### Standalone `atto-borrow-check` CLI (implemented)
+
+This repository ships a standalone, CLI-only binary, `atto-borrow-check`
+(`src/bin/atto-borrow-check.rs`), for use in prod CI/CD pipelines and
+workflow hooks. Each `atto-source.*` compiler keeps its own fast
+in-pass borrow checking; this tool is the deep, independent oracle.
+See [docs/CLI_V1.md](docs/CLI_V1.md).
+
+```sh
+atto-borrow-check check <file.atto>... [--format text|json|jsonl|sarif] [--deny-warnings]
+atto-borrow-check verify-mir <mir.json|-> [--format text|json|jsonl|sarif] [--deny-warnings]
+```
+
+- `check` runs lexical source pre-checks (`src/source_precheck_v1.rs`),
+  the same shallow pass a formatter makes: unbalanced delimiters,
+  unterminated strings/comments, unused local bindings, and qualified
+  references through namespace aliases that were never imported
+  (including grouped `import class (a, b), type (d, e), module() from
+  [pkg] './xyz';` forms with `()` or `[]` groups). These are
+  pre-checks, **not** borrow proofs.
+- `verify-mir` runs the deep canonical verification
+  (`conformance_v1::verdict_for_mir`) over one `atto-borrow-mir-v1`
+  function.
+- Output formats: `text` (default), `json`, `jsonl`, and `sarif`
+  (SARIF 2.1.0 for GitHub Actions annotations). Exit status: `0`
+  clean, `1` findings, `2` usage or input error. Input is bounded
+  (1 MiB source, 16 MiB MIR) and the crate stays dependency-free.
+- A ready-to-use workflow hook lives in
+  `.github/workflows/borrow-check.yml`; example inputs are in
+  `examples/clean.atto` and `examples/warnings.atto`.
+
 ### Specification and qualification
 
 Candidate v1 sources: [commands](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/commands-v1.md), [dispatch](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/dispatch-v1.md), [manifest/distribution](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/cli-manifest-v1.md), [Rust repository layout](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/repository-layout-v1.md), [conformance](https://github.com/atto-lang/atto-cli-spec.md/blob/35de2dfed406db2ad4b74a78ce99ae7b6ff81362/spec/conformance-v1.md). These are contract requirements, not release evidence. The component owns its parser; generic dispatch preserves native arguments and structured stdout. Managed installation requires a reviewed exact-version catalog, verified artifacts and qualified direct/launcher operation tests; layout/help alone is not qualification. Record unsupported and not-executed cases explicitly.

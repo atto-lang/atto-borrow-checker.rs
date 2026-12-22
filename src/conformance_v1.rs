@@ -217,6 +217,16 @@ pub const REGISTRY: &[CodeInfo] = &[
     of("E_SHADOW_EVENT_BUDGET", CodeClass::Budget),
     of("E_MIR_CFG_BUDGET", CodeClass::Budget),
     of("E_MIR_INVENTORY_BUDGET", CodeClass::Budget),
+    // Wait census (mir_v1::verify_mir_wait_census_v1).
+    of("E_WAIT_CENSUS_BUDGET", CodeClass::Budget),
+    of("E_WAIT_CENSUS_PRODUCER", CodeClass::Adapter),
+    of("E_WAIT_CENSUS_DUPLICATE", CodeClass::Adapter),
+    of("E_WAIT_CENSUS_MISSING", CodeClass::Adapter),
+    of("E_WAIT_CENSUS_SITE", CodeClass::Adapter),
+    of("E_WAIT_CENSUS_EXTRA", CodeClass::Adapter),
+    of("E_WAIT_CENSUS_UNATTESTED", CodeClass::Adapter),
+    of("E_WAIT_EFFECT_UNKNOWN", CodeClass::Adapter),
+    of("E_WAIT_EFFECT_LOWERING", CodeClass::Adapter),
 ];
 
 pub fn code_info(code: &str) -> Option<&'static CodeInfo> {

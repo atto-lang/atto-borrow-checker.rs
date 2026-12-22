@@ -243,7 +243,10 @@ pub trait WaitEvidenceResolver {
 pub enum WaitCensusError {
     Canonical(MirError),
     Invalid(&'static str),
-    Site { instruction_id: u64, code: &'static str },
+    Site {
+        instruction_id: u64,
+        code: &'static str,
+    },
 }
 
 /// Does not widen the canonical paired-send MIR gate. A potentially waiting
@@ -276,8 +279,13 @@ pub fn verify_mir_wait_census_v1(
     for block in &function.blocks {
         for (ordinal, instruction) in block.instructions.iter().enumerate() {
             let id = instruction.instruction_id;
-            let error = |code| WaitCensusError::Site { instruction_id: id, code };
-            let site = sites.remove(&id).ok_or_else(|| error("E_WAIT_CENSUS_MISSING"))?;
+            let error = |code| WaitCensusError::Site {
+                instruction_id: id,
+                code,
+            };
+            let site = sites
+                .remove(&id)
+                .ok_or_else(|| error("E_WAIT_CENSUS_MISSING"))?;
             if site.block != block.id
                 || site.ordinal != ordinal
                 || site.source_node_id != instruction.source_node_id

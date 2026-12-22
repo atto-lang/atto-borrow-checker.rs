@@ -1,0 +1,43 @@
+name: atto-borrow-check CLI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  borrow-check-cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: "1.99.1"
+          components: clippy,rustfmt
+
+      - name: Build atto-borrow-check
+        run: cargo build --locked --bin atto-borrow-check
+
+      - name: Clean example passes
+        run: ./target/debug/atto-borrow-check check examples/clean.atto
+
+      - name: Warnings example reports findings as SARIF
+        run: |
+          ./target/debug/atto-borrow-check check --format sarif examples/warnings.atto > warnings.sarif || test $? -eq 1
+          grep -q '"ruleId":"W_UNUSED_BINDING"' warnings.sarif
+          grep -q '"ruleId":"W_MISSING_IMPORT"' warnings.sarif
+
+      - name: Upload SARIF evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: borrow-check-sarif-evidence
+          path: warnings.sarif
+          if-no-files-found: error

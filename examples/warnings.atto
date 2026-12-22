@@ -1,0 +1,6 @@
+import class (a, b), type (d, e), module() from pkg './xyz';
+
+fnc main(): int {
+  let int count = 0;
+  return z.value;
+}
