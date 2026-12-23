@@ -31,8 +31,22 @@ diagnostic from `OwnershipCfg`.
 
 LLVM has no L2-promotable BCV1 row today: 19/20 PASS rows are outside
 its admitted subset, and 0/20 REJECT rows carry a registry-conforming
-code. The first L2 step for LLVM is therefore diagnostic tagging —
-emit registry codes (canonical or family) from the ownership checks
-that already exist — before any row can be promoted. The exact-source
-runner `atto-platform-conformance/bin/run_borrow_checker_matrix.rs`
-remains the promotion gate; this survey is compile-only evidence only.
+code. The exact-source runner
+`atto-platform-conformance/bin/run_borrow_checker_matrix.rs` remains
+the promotion gate; this survey is compile-only evidence only.
+
+## Tagging scope (checked 2026-12-23)
+
+Diagnostic tagging is limited to ownership diagnostics. The registry
+is ownership-only by design: `tests/conformance_v1.rs`
+(`bcv1_source_oracle_families_are_all_registered`) documents that
+`E_BINDING`, `E_HANDLE`, `E_POINTER_SYNTAX` and
+`E_CRITICAL_READ_WRITE` are checked outside this model (types,
+syntax, actor-state guards). BCV1-002's rejection
+(`E_IMMUTABLE_REBIND` from `Parser.cpp`, not the ownership checker)
+therefore cannot be made registry-conforming by tagging, and adding
+it to the registry would contradict that design. Those four rows
+need a separate type/syntax conformance track, not L2. The
+ownership checker already emits registry-family codes (`E_BORROW`,
+`E_MOVED`); the remaining L2 work is widening the admitted subset
+so ownership checks are reached at all.
