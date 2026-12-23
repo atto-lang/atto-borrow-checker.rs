@@ -12,9 +12,13 @@
 //! Scope and trust boundary:
 //! - Only the root-level ownership subset with an exact `cyclic_v1`
 //!   counterpart is lowered: `Init`, `Read`, `Write`, `Borrow`,
-//!   `WriteThrough`, `EndBorrow`, `Move`, `Copy`, `Drop`, `Suspend`,
-//!   `TaskCaptureMove`, `ActorSendMove` and `Return`. Any other operation
-//!   returns `None` and the caller keeps V0's model-limit verdict.
+//!   `ReadThrough`, `WriteThrough`, `EndBorrow`, `Move`, `Copy`, `Drop`,
+//!   `DropIfOwned`, `Suspend`, `TaskCaptureMove`, `ActorSendMove` and
+//!   `Return` (15 of the 38 `Op` variants). Any other operation returns
+//!   `None` and the caller keeps V0's model-limit verdict. The remaining
+//!   23 variants are pinned by `tests/hybrid_v1.rs` in both straight-line
+//!   and divergent-join shapes; see
+//!   `docs/DECISION_2026-12-23_HYBRID_V0_ONLY_OPS.md`.
 //! - An accepted hybrid graph has NO V0 cleanup plan. It is a conformance
 //!   verdict about ownership safety of the submitted graph; it never
 //!   authorizes code emission for a program V0 rejects.
