@@ -144,10 +144,26 @@ These match the existing contract vocabulary: `NOT_EXECUTED`,
 | **java** | `OwnershipChecker.java` (≈6.7k lines, AST-driven); `BorrowMirAuditV1` observer covers only straight-line Copy-parameter functions | free text | tag diagnostics with registry codes; extend the observer to emit `atto-borrow-backend-report-v1`; L2+L3 |
 | **llvm** | `OwnershipCfg.hpp` powerset lattice (joins and loops); `OwnershipChecker.cpp` | `runtime_error` strings | L1 adapter over `OwnershipCfg::Graph`; map `DropIfOwned` → `UnknownEffect` |
 | **net** | no standalone ownership module found outside tests | — | locate the checker; L2 first |
-| **forge** | `include/atto/ownership_v1.hpp` | — | L1 adapter |
+| **forge** | `include/atto/ownership_v1.hpp` (host runtime handles only; no CFG engine — see survey below) | — | L2 rejects-only; L1 inapplicable until a CFG ownership engine exists |
 | **cranelift** | `src/frontend.rs` rejects ownership/lifetime syntax at stage 0 (`tests/borrow_mir_negative_admission.rs` `include_str!`s the vendored corpus) | — | link this crate directly; repoint that test at the pinned corpus |
 | **wasm** | contract doc only | — | L2 via the shared Rust frontend; worker-transfer fences later |
 | **js**, **hdl** | none | — | L2 rejects-only until an engine exists |
+
+### Forge L1 survey (2026-12-23, `atto-source.forge` `9117f966`)
+
+`include/atto/ownership_v1.hpp` is a host-reference runtime, not an
+ownership engine: `UniqueGraph`, `FrozenOwner`/`FrozenShared`/`FrozenWeak`,
+`Pinned` and `OwnedResource` are handle types over validated node graphs
+(`checked_graph`), with domain/generation permits. It has no CFG, no
+entry state, no borrow/loan/move/drop operations and no verdicts, so a
+graph adapter cannot feed it the canonical corpus — any adapter would
+have to reimplement the canonical rules itself, which L1 forbids
+("not a JS model of it"). The compiler likewise rejects ownership
+syntax as backend-unsupported (`WITH_BACKEND_UNSUPPORTED`,
+`OWNERSHIP_BANG_BACKEND_UNSUPPORTED` in `compiler/frontend.cpp`).
+Forge therefore has no L1 path until a CFG ownership engine is built;
+its first conformance step is L2 rejects-only, like `js`/`hdl`. The
+2026-11-21 survey row above ("L1 adapter") was wrong on this point.
 
 ### Remove vendored drift
 
