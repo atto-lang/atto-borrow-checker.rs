@@ -277,3 +277,73 @@ fn through_loan_owner_binding_is_independent_of_block_storage_order() {
         }
     }
 }
+
+#[test]
+fn v0_only_ops_are_not_lowered_fail_closed() {
+    // Ops with no cyclic_v1 counterpart must return None (OUT_OF_SCOPE),
+    // never a guessed verdict. H17 pins DeepCopy in the corpus; this pins
+    // the rest of the V0-only vocabulary.
+    let v0_only: Vec<Op> = vec![
+        Op::CopyThrough {
+            owner: 1,
+            loan: 7,
+            into: 2,
+            detached_proven: true,
+        },
+        Op::DeepCopy {
+            from: 1,
+            into: 2,
+            graph_proven: true,
+        },
+        Op::Freeze {
+            from: 1,
+            into: 2,
+            deep_proven: true,
+        },
+        Op::PinStorage {
+            owner: 1,
+            stable_address_proven: true,
+        },
+        Op::RelocateStorage { owner: 1 },
+        Op::CreateWeak {
+            region: 1,
+            weak: 1,
+            generation_fenced: true,
+        },
+        Op::ProbeWeak {
+            weak: 1,
+            generation_fenced: true,
+        },
+        Op::TaskCaptureCopy { owner: 1 },
+        Op::ActorHopBorrow { owner: 1 },
+        Op::ActorSendPrepare {
+            owner: 1,
+            ticket: 1,
+        },
+        Op::ActorSendCommit { ticket: 1 },
+        Op::ActorSendAbort { ticket: 1 },
+        Op::ActorSendCopy { owner: 1 },
+        Op::PublishFrozen {
+            owner: 1,
+            region: 1,
+            sync_proven: true,
+        },
+        Op::PromoteGuarded {
+            owner: 1,
+            region: 1,
+        },
+        Op::CriticalReadEnter { state: 1, scope: 1 },
+        Op::CriticalExit { scope: 1 },
+    ];
+    for op in v0_only {
+        let program = Program {
+            entry: 0,
+            blocks: vec![block(0, vec![init(1), op.clone(), Op::Return], vec![])],
+        };
+        assert_eq!(
+            hybrid_v1::check(&program),
+            None,
+            "V0-only op {op:?} must not be lowered"
+        );
+    }
+}
