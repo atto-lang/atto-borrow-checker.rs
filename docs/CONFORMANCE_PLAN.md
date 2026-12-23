@@ -257,6 +257,28 @@ Also note that `cargo test` on atto-source.rs main does not compile: several
 `tests/*.rs` still `use oreslang_source_rs`. Per-target runs are needed
 until that is fixed.
 
+### M1 re-run (2026-12-23, `atto-source.rs` `3b3ab70a8`)
+
+Re-ran the exporter over all 694 `tests/fixtures/{pass,fail}` programs
+(1,109 function records) and cross-checked with `atto-borrow-conform`
+at this repo's `65b48a5`. `origin/main` (`ab476295e`) does not build
+(missing modules), so the last buildable exporter commit was used.
+
+| Class | Count |
+|---|---|
+| AGREE | 441 |
+| BACKEND_PERMISSIVE | **0**: no unsound accept found |
+| CODE_MISMATCH | 0 |
+| BACKEND_STRICTER | 2 |
+| NON_OWNERSHIP_REJECT | 349 |
+| NOT_EXPORTED | 317 |
+
+The 2 `BACKEND_STRICTER` cases are the same known compiler limits as the
+original run: mutable scalar loans (`fail/168`) and borrowing a temporary
+(`fail/170`). No new adapter defects surfaced. This is L3 evidence only:
+it says the export matches what the compiler decided, not that codegen
+is safe, and it does not promote any BCV1/L2 row.
+
 ## M5: zero-GC memory plans
 
 For every accepted function, the checker emits a drop plan (`src/drop_plan_v1.rs`)
