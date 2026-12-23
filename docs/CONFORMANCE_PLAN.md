@@ -354,7 +354,7 @@ names its `engine` (`v0` or `cyclic_v1`), and the summary counts
 `decidedByCyclicV1`. Use `--engine v0` for strict-V0 classification.
 
 The corpus is `conformance/graph-cases-hybrid-v1.json` (header `"engine":
-"hybrid"`, 18 cases). `tests/hybrid_v1.rs` checks three properties:
+"hybrid"`, 27 cases). `tests/hybrid_v1.rs` checks three properties:
 
 - every case conforms;
 - V0 cannot decide the case, or already agrees on it;
