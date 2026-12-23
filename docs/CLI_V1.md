@@ -18,12 +18,18 @@ atto-borrow-check verify-mir <mir.json|-> [--format text|json|jsonl|sarif] [--de
   makes: unbalanced delimiters, unterminated strings/comments,
   unused local bindings, and qualified references through namespace
   aliases that were never imported. Import forms understood:
-  `import * as <alias> from ...`, `import <kind> <name> from ...`
-  (`class`, `type`, `module`, `fnc`, `actor`, `const`), and grouped
-  `import class (a, b, c), type (d, e), module() from [pkg] './xyz';`
-  with `()` or `[]` groups. An empty `module()` group binds the last
-  segment of the import path. These findings are **not** borrow
-  proofs.
+  `import * as <alias>`, `import pkg '<id>' [as <name>]`, from-imports
+  with kind-qualified singles, undelimited homogeneous lists
+  (`import fnc sleep, now`), kind-first and kind-inside groups
+  (`class (C, D)`, `(class C, D)`, `class [C as Data]`), outer mixed
+  lists with nesting (`(class C, fnc f, (module x, y, z))`), and
+  direct qualified paths with brace trees
+  (`std.{collections.{HashMap, HashSet}}`), following
+  `atto-spec/language/static-imports-v2.md`. Kinds include
+  `namespace`/`ns`, `enum`, `trait`, `interface`, `struct`,
+  `contract`, and `types`; aliases inside groups bind the alias.
+  An empty `module()` group binds the last segment of the import
+  path. These findings are **not** borrow proofs.
 - `verify-mir` runs the deep canonical verification
   (`conformance_v1::verdict_for_mir`) over one `atto-borrow-mir-v1`
   function. This is the deepest check available in this crate.

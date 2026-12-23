@@ -135,6 +135,40 @@ fn verify_mir_rejects_malformed_document_with_exit_two() {
 }
 
 #[test]
+fn verify_mir_accepts_conformant_fixture() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/accept-mir.json"
+    );
+    let output = run(&["verify-mir", fixture]);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert!(stdout(&output).is_empty());
+}
+
+#[test]
+fn verify_mir_rejects_loan_escape_with_exit_one() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/reject-mir.json"
+    );
+    let output = run(&["verify-mir", fixture]);
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert!(
+        stdout(&output).contains("error[E_LOAN_ESCAPE]"),
+        "{}",
+        stdout(&output)
+    );
+    // JSON format carries the same code.
+    let output = run(&["verify-mir", "--format", "json", fixture]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stdout(&output).contains("\"code\":\"E_LOAN_ESCAPE\""),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
 fn verify_mir_reads_stdin() {
     let mut child = Command::new(bin())
         .args(["verify-mir", "-"])

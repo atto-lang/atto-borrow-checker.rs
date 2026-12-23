@@ -312,15 +312,40 @@ fn tokenize(source: &str) -> Option<(Vec<Token>, Vec<Finding>)> {
     Some((tokens, findings))
 }
 
-/// Kind keywords that may precede an imported name or group.
-const IMPORT_KINDS: &[&str] = &["class", "type", "module", "fnc", "actor", "const"];
+/// Kind keywords that may precede an imported name or group
+/// (static-imports-v2 §2.1).
+const IMPORT_KINDS: &[&str] = &[
+    "fnc",
+    "module",
+    "const",
+    "class",
+    "actor",
+    "enum",
+    "type",
+    "trait",
+    "interface",
+    "struct",
+    "contract",
+    "types",
+];
+
+/// Namespace kind keywords; `ns` is an exact synonym for `namespace`.
+const NAMESPACE_KINDS: &[&str] = &["namespace", "ns"];
+
+fn is_kind(word: &str) -> bool {
+    IMPORT_KINDS.contains(&word) || NAMESPACE_KINDS.contains(&word)
+}
+
+fn is_namespace_kind(word: &str) -> bool {
+    NAMESPACE_KINDS.contains(&word)
+}
 
 /// Last path segment of a quoted import path, with a trailing
 /// `.atto` extension stripped: `./xyz.atto` -> `xyz`,
-/// `atto.alloc/aligned` -> `aligned`.
+/// `atto.alloc/aligned` -> `aligned`, `std.assert` -> `assert`.
 fn path_segment(literal: &str) -> Option<String> {
     let trimmed = literal.trim_matches(|ch| ch == '"' || ch == '\'' || ch == '`');
-    let segment = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    let segment = trimmed.rsplit(['/', '.']).next().unwrap_or(trimmed);
     let segment = segment.strip_suffix(".atto").unwrap_or(segment);
     if segment.is_empty() {
         None
@@ -329,16 +354,283 @@ fn path_segment(literal: &str) -> Option<String> {
     }
 }
 
-/// Collect names bound by `import` statements. Supported forms:
-///
-/// - `import * as <alias> from ...` / `import * as <alias> from pkg ...`
-/// - `import <name> from ...` and `import <kind> <name> from ...`
-///   where `<kind>` is `class`, `type`, `module`, `fnc`, `actor` or
-///   `const` (e.g. `import class Deadline from '../stdlib/std/time'`).
-/// - Grouped: `import class (a, b, c), type (d, e), module() from
-///   './xyz';` — every word inside a `()` or `[]` group is bound.
-///   An empty `module()` group binds the last segment of the import
-///   path, matching `import module aligned from "atto.alloc/aligned"`.
+fn peek_word(tokens: &[Token], cursor: usize) -> Option<&str> {
+    tokens.get(cursor).and_then(Token::word)
+}
+
+fn peek_mark(tokens: &[Token], cursor: usize, mark: char) -> bool {
+    tokens.get(cursor).is_some_and(|token| token.mark(mark))
+}
+
+fn take_word(tokens: &[Token], cursor: &mut usize) -> Option<String> {
+    let word = tokens.get(*cursor).and_then(Token::word)?.to_string();
+    *cursor += 1;
+    Some(word)
+}
+
+/// Parse a dotted qualified name (`std.collections.HashMap`).
+fn parse_qualified_name(tokens: &[Token], cursor: &mut usize) -> Option<Vec<String>> {
+    let mut parts = vec![take_word(tokens, cursor)?];
+    while peek_mark(tokens, *cursor, '.') {
+        *cursor += 1;
+        parts.push(take_word(tokens, cursor)?);
+    }
+    Some(parts)
+}
+
+/// Bind one selector (`export_spec` / `namespace_spec`): a qualified
+/// name with an optional `as` alias. With an alias, bind the alias's
+/// final component; without one, namespace kinds bind the first
+/// component (the qualified binding root) and other kinds bind the
+/// final component.
+fn bind_selector(
+    tokens: &[Token],
+    cursor: &mut usize,
+    namespace: bool,
+    out: &mut BTreeSet<String>,
+) -> bool {
+    let Some(parts) = parse_qualified_name(tokens, cursor) else {
+        return false;
+    };
+    if peek_word(tokens, *cursor) == Some("as") {
+        *cursor += 1;
+        return match parse_qualified_name(tokens, cursor) {
+            Some(alias) => {
+                out.insert(alias.last().cloned().unwrap_or_default());
+                true
+            }
+            None => false,
+        };
+    }
+    if namespace {
+        out.insert(parts.first().cloned().unwrap_or_default());
+    } else {
+        out.insert(parts.last().cloned().unwrap_or_default());
+    }
+    true
+}
+
+/// Parse one selector item: a kind-qualified single selector, a
+/// kind-first group (`class (C, D)`), or a bare selector inheriting
+/// `inherited_kind` (the preceding item's kind, or `None` for the
+/// v2 default namespace kind). Returns the kind this item used, for
+/// inheritance by the next item in the same list.
+fn parse_item(
+    tokens: &[Token],
+    cursor: &mut usize,
+    inherited_kind: Option<&'static str>,
+    out: &mut BTreeSet<String>,
+) -> Option<Option<&'static str>> {
+    let mut kind = inherited_kind;
+    if let Some(word) = peek_word(tokens, *cursor) {
+        let static_kind: Option<&'static str> = match word {
+            "fnc" => Some("fnc"),
+            "module" => Some("module"),
+            "const" => Some("const"),
+            "class" => Some("class"),
+            "actor" => Some("actor"),
+            "enum" => Some("enum"),
+            "type" => Some("type"),
+            "trait" => Some("trait"),
+            "interface" => Some("interface"),
+            "struct" => Some("struct"),
+            "contract" => Some("contract"),
+            "types" => Some("types"),
+            "namespace" | "ns" => Some("namespace"),
+            _ => None,
+        };
+        if let Some(static_kind) = static_kind {
+            kind = Some(static_kind);
+            *cursor += 1;
+        }
+    }
+    if peek_mark(tokens, *cursor, '(') || peek_mark(tokens, *cursor, '[') {
+        parse_group(tokens, cursor, kind, out)?;
+        return Some(kind);
+    }
+    let namespace = kind.is_none_or(is_namespace_kind);
+    bind_selector(tokens, cursor, namespace, out).then_some(kind)
+}
+
+/// Parse a delimited group: `(` ... `)` or `[` ... `]`, whose items
+/// are comma-separated selectors or nested groups. Unkinded items
+/// inherit the group's kind (kind-inside spelling) or the preceding
+/// item's kind (outer mixed list).
+fn parse_group(
+    tokens: &[Token],
+    cursor: &mut usize,
+    inherited_kind: Option<&'static str>,
+    out: &mut BTreeSet<String>,
+) -> Option<()> {
+    let open = if peek_mark(tokens, *cursor, '(') {
+        '('
+    } else if peek_mark(tokens, *cursor, '[') {
+        '['
+    } else {
+        return None;
+    };
+    let close = if open == '(' { ')' } else { ']' };
+    *cursor += 1;
+    let mut kind = inherited_kind;
+    loop {
+        while peek_mark(tokens, *cursor, ',') {
+            *cursor += 1;
+        }
+        if peek_mark(tokens, *cursor, close) {
+            *cursor += 1;
+            return Some(());
+        }
+        tokens.get(*cursor)?;
+        kind = parse_item(tokens, cursor, kind, out)?;
+    }
+}
+
+/// Parse a from-import selector list up to `from` or the end of the
+/// statement. Returns `false` when the list does not parse, so the
+/// caller can fall back to binding every identifier conservatively.
+fn parse_selector_list(tokens: &[Token], cursor: &mut usize, out: &mut BTreeSet<String>) -> bool {
+    if peek_mark(tokens, *cursor, '(') || peek_mark(tokens, *cursor, '[') {
+        return parse_group(tokens, cursor, None, out).is_some();
+    }
+    let mut kind: Option<&'static str> = None;
+    loop {
+        while peek_mark(tokens, *cursor, ',') {
+            *cursor += 1;
+        }
+        if peek_word(tokens, *cursor) == Some("from") || tokens.get(*cursor).is_none() {
+            return true;
+        }
+        match parse_item(tokens, cursor, kind, out) {
+            Some(next) => kind = next,
+            None => return false,
+        }
+    }
+}
+
+/// Parse a direct (no-`from`) import: a dotted path, optionally with
+/// brace trees after a dotted prefix (`std.{collections.{HashMap}}`).
+/// Binds leaf names and aliases; `self` binds the current prefix's
+/// final component.
+fn parse_direct(tokens: &[Token], cursor: &mut usize, out: &mut BTreeSet<String>) -> bool {
+    let mut namespace = false;
+    if let Some(word) = peek_word(tokens, *cursor) {
+        if is_kind(word) {
+            namespace = is_namespace_kind(word);
+            *cursor += 1;
+        }
+    }
+    let mut prefix: Vec<String> = Vec::new();
+    loop {
+        match take_word(tokens, cursor) {
+            Some(word) => prefix.push(word),
+            None => return false,
+        }
+        if peek_mark(tokens, *cursor, '.') && peek_mark(tokens, *cursor + 1, '{') {
+            *cursor += 2;
+            if !parse_brace_tree(tokens, cursor, &prefix, out) {
+                return false;
+            }
+            return true;
+        }
+        if peek_mark(tokens, *cursor, '.') {
+            *cursor += 1;
+            continue;
+        }
+        break;
+    }
+    if peek_word(tokens, *cursor) == Some("as") {
+        *cursor += 1;
+        return match parse_qualified_name(tokens, cursor) {
+            Some(alias) => {
+                out.insert(alias.last().cloned().unwrap_or_default());
+                true
+            }
+            None => false,
+        };
+    }
+    if namespace && prefix.len() > 1 {
+        out.insert(prefix.first().cloned().unwrap_or_default());
+    }
+    out.insert(prefix.last().cloned().unwrap_or_default());
+    true
+}
+
+/// Parse a `{ ... }` import tree. Each leaf is an optional kind, a
+/// name or `self`, an optional `as` alias, or a nested brace group
+/// after a dotted leaf.
+fn parse_brace_tree(
+    tokens: &[Token],
+    cursor: &mut usize,
+    prefix: &[String],
+    out: &mut BTreeSet<String>,
+) -> bool {
+    loop {
+        while peek_mark(tokens, *cursor, ',') {
+            *cursor += 1;
+        }
+        if peek_mark(tokens, *cursor, '}') {
+            *cursor += 1;
+            return true;
+        }
+        if tokens.get(*cursor).is_none() {
+            return false;
+        }
+        if let Some(word) = peek_word(tokens, *cursor) {
+            if is_kind(word) {
+                *cursor += 1;
+            }
+        }
+        let Some(leaf) = take_word(tokens, cursor) else {
+            return false;
+        };
+        if peek_mark(tokens, *cursor, '.') && peek_mark(tokens, *cursor + 1, '{') {
+            *cursor += 2;
+            let mut nested = prefix.to_vec();
+            nested.push(leaf);
+            if !parse_brace_tree(tokens, cursor, &nested, out) {
+                return false;
+            }
+            continue;
+        }
+        if peek_word(tokens, *cursor) == Some("as") {
+            *cursor += 1;
+            match parse_qualified_name(tokens, cursor) {
+                Some(alias) => {
+                    out.insert(alias.last().cloned().unwrap_or_default());
+                }
+                None => return false,
+            }
+        } else if leaf == "self" {
+            out.insert(prefix.last().cloned().unwrap_or_default());
+        } else {
+            out.insert(leaf);
+        }
+    }
+}
+
+/// Conservative fallback for import shapes the parser does not
+/// recognize: bind every identifier except keywords, so exotic but
+/// valid syntax never produces false missing-import warnings.
+fn bind_all_words(tokens: &[Token], out: &mut BTreeSet<String>) {
+    for token in tokens {
+        if let Some(word) = token.word() {
+            if !is_kind(word) && !matches!(word, "import" | "from" | "as" | "pkg" | "self") {
+                out.insert(word.to_string());
+            }
+        }
+    }
+}
+
+/// Collect names bound by `import` statements, following
+/// static-imports-v2: `import * as <alias>`, `import pkg '<id>'`
+/// (with optional `as`), from-imports with kind-qualified singles,
+/// undelimited homogeneous lists (`import fnc sleep, now`), kind-first
+/// and kind-inside groups (`class (C, D)`, `(class C, D)`,
+/// `class [C as Data]`), outer mixed lists with nesting
+/// (`(class C, fnc f, (module x, y, z))`), and direct qualified paths
+/// with brace trees (`std.{collections.{HashMap, HashSet}}`).
+/// An empty group (`module()`) binds the last segment of the import
+/// path, matching `import module aligned from "atto.alloc/aligned"`.
 fn imported_aliases(tokens: &[Token]) -> BTreeSet<String> {
     let mut aliases = BTreeSet::new();
     let mut index = 0;
@@ -347,109 +639,81 @@ fn imported_aliases(tokens: &[Token]) -> BTreeSet<String> {
             index += 1;
             continue;
         }
-        let mut cursor = index + 1;
-        // Skip kind keywords: `import class ...`, `import fnc ...`.
-        while tokens
-            .get(cursor)
-            .and_then(Token::word)
-            .is_some_and(|word| IMPORT_KINDS.contains(&word))
-        {
-            cursor += 1;
+        // Statement runs to the next `;` (or end of input).
+        let mut end = index + 1;
+        while end < tokens.len() && !tokens[end].mark(';') {
+            end += 1;
         }
-        let mut empty_module_group = false;
-        match tokens.get(cursor) {
-            Some(token) if token.mark('*') => {
-                // `import * as <alias> from ...`
-                if tokens.get(cursor + 1).and_then(Token::word) == Some("as") {
-                    if let Some(alias) = tokens.get(cursor + 2).and_then(Token::word) {
+        let statement = &tokens[index + 1..end];
+        let mut cursor = 0usize;
+        if peek_mark(statement, cursor, '*') {
+            if peek_word(statement, cursor + 1) == Some("as") {
+                if let Some(alias) = statement.get(cursor + 2).and_then(Token::word) {
+                    aliases.insert(alias.to_string());
+                }
+            }
+        } else if peek_word(statement, cursor) == Some("pkg") {
+            // `import pkg '<id>' [as <name>]`
+            cursor += 1;
+            if let Some(TokenKind::Literal(inner)) = statement.get(cursor).map(|t| &t.kind) {
+                cursor += 1;
+                if peek_word(statement, cursor) == Some("as") {
+                    cursor += 1;
+                    if let Some(alias) = statement.get(cursor).and_then(Token::word) {
                         aliases.insert(alias.to_string());
                     }
+                } else if let Some(segment) = path_segment(inner) {
+                    aliases.insert(segment);
                 }
             }
-            Some(token) if token.mark('(') || token.mark('[') => {
-                // Grouped import: collect every word inside the
-                // balanced bracket group, then continue past it so
-                // further groups in the same statement are seen.
-                let open = if token.mark('(') { '(' } else { '[' };
-                let close = if open == '(' { ')' } else { ']' };
-                let mut depth: i32 = 0;
-                let mut saw_word = false;
-                let mut next = cursor;
-                while let Some(group_token) = tokens.get(next) {
-                    if group_token.mark(open) {
-                        depth += 1;
-                    } else if group_token.mark(close) {
-                        depth -= 1;
-                        next += 1;
-                        if depth == 0 {
-                            break;
+        } else {
+            // Locate a top-level `from` to split selectors from source.
+            let mut from_at = None;
+            let mut depth: i32 = 0;
+            for (offset, token) in statement.iter().enumerate() {
+                if token.mark('(') || token.mark('[') || token.mark('{') {
+                    depth += 1;
+                } else if token.mark(')') || token.mark(']') || token.mark('}') {
+                    depth -= 1;
+                } else if depth == 0 && token.word() == Some("from") {
+                    from_at = Some(offset);
+                    break;
+                }
+            }
+            let parsed = match from_at {
+                Some(at) => {
+                    let selectors = &statement[..at];
+                    let mut sel_cursor = 0usize;
+                    let ok = parse_selector_list(selectors, &mut sel_cursor, &mut aliases);
+                    if ok {
+                        // Empty group (`module()`): bind the source
+                        // path's last segment.
+                        let empty_group = selectors
+                            .windows(2)
+                            .any(|pair| pair[0].mark('(') && pair[1].mark(')'))
+                            || selectors
+                                .windows(2)
+                                .any(|pair| pair[0].mark('[') && pair[1].mark(']'));
+                        if empty_group {
+                            for token in &statement[at..] {
+                                if let TokenKind::Literal(inner) = &token.kind {
+                                    if let Some(segment) = path_segment(inner) {
+                                        aliases.insert(segment);
+                                    }
+                                    break;
+                                }
+                            }
                         }
-                        continue;
-                    } else if let Some(word) = group_token.word() {
-                        aliases.insert(word.to_string());
-                        saw_word = true;
                     }
-                    next += 1;
+                    ok
                 }
-                if !saw_word {
-                    empty_module_group = true;
-                }
-                cursor = next;
+                None => parse_direct(statement, &mut cursor, &mut aliases),
+            };
+            if !parsed {
+                bind_all_words(statement, &mut aliases);
             }
-            Some(token) => {
-                if let Some(name) = token.word() {
-                    aliases.insert(name.to_string());
-                }
-                cursor += 1;
-            }
-            None => break,
         }
-        // Scan the remainder of the statement for further groups
-        // (`class (...), type (...)`) and, for an empty `module()`
-        // group, bind the last segment of the import path.
-        while let Some(token) = tokens.get(cursor) {
-            if token.mark(';') {
-                break;
-            }
-            if token.mark('(') || token.mark('[') {
-                let open = if token.mark('(') { '(' } else { '[' };
-                let close = if open == '(' { ')' } else { ']' };
-                let mut depth: i32 = 0;
-                let mut saw_word = false;
-                while let Some(group_token) = tokens.get(cursor) {
-                    if group_token.mark(open) {
-                        depth += 1;
-                    } else if group_token.mark(close) {
-                        depth -= 1;
-                        cursor += 1;
-                        if depth == 0 {
-                            break;
-                        }
-                        continue;
-                    } else if let Some(word) = group_token.word() {
-                        aliases.insert(word.to_string());
-                        saw_word = true;
-                    }
-                    cursor += 1;
-                }
-                if !saw_word {
-                    empty_module_group = true;
-                }
-                continue;
-            }
-            if empty_module_group {
-                if let TokenKind::Literal(inner) = &token.kind {
-                    // The first literal after the group is the path
-                    // (`from './xyz'` or `from pkg './xyz'`).
-                    if let Some(segment) = path_segment(inner) {
-                        aliases.insert(segment);
-                    }
-                    empty_module_group = false;
-                }
-            }
-            cursor += 1;
-        }
-        index = cursor.max(index + 1);
+        index = end + 1;
     }
     aliases
 }
@@ -519,7 +783,20 @@ pub fn check_source(source: &str) -> Option<Vec<Finding>> {
     // built-in namespaces without imports are not flagged wholesale.
     if !aliases.is_empty() {
         let bound: BTreeSet<&str> = bindings.iter().map(|(name, _, _)| name.as_str()).collect();
-        for window in tokens.windows(2) {
+        // Dotted paths inside import statements (`std.time`,
+        // `std.collections.HashMap`) are import syntax, not qualified
+        // references; skip tokens from `import` through `;`.
+        let mut in_import = false;
+        for (index, window) in tokens.windows(2).enumerate() {
+            if tokens[index].word() == Some("import") {
+                in_import = true;
+            }
+            if in_import {
+                if window[1].mark(';') {
+                    in_import = false;
+                }
+                continue;
+            }
             if let (Some(qualifier), dot) = (window[0].word(), &window[1]) {
                 if dot.mark('.')
                     && qualifier != "self"
@@ -690,6 +967,119 @@ mod tests {
         )
         .unwrap()
         .is_empty());
+    }
+
+    #[test]
+    fn kind_inside_groups_and_group_aliases_bind_correctly() {
+        // Kind-inside spelling: `(class C, D)`.
+        assert!(check_source(
+            "import (class C, D) from './x';\nfnc main(): int {\n  return C.value + D.value;\n}"
+        )
+        .unwrap()
+        .is_empty());
+        // Aliases inside groups bind the alias, not the original.
+        assert!(check_source(
+            "import class [C as Data, D] from './x';\nfnc main(): int {\n  return Data.value + D.value;\n}"
+        )
+        .unwrap()
+        .is_empty());
+        assert_eq!(
+            codes(
+                "import class [C as Data, D] from './x';\nfnc main(): int {\n  return C.value;\n}"
+            ),
+            vec![("W_MISSING_IMPORT".to_string(), Severity::Warning, 3, 10)]
+        );
+        // Outer mixed list with a nested group.
+        assert!(check_source(
+            "import (class C, fnc f, (module x, y, z)) from pkg '@foo/bar/baz';\nfnc main(): int {\n  return C.value + x.value + z.value;\n}"
+        )
+        .unwrap()
+        .is_empty());
+        // `namespace` / `ns` kinds, including groups.
+        assert!(check_source(
+            "import namespace (z), ns [w] from './x';\nfnc main(): int {\n  return z.value + w.value;\n}"
+        )
+        .unwrap()
+        .is_empty());
+    }
+
+    #[test]
+    fn undelimited_lists_and_single_aliases_bind_every_name() {
+        assert!(check_source(
+            "import fnc sleep, now from std.time;\nfnc main(): int {\n  return sleep(1) + now();\n}"
+        )
+        .unwrap()
+        .is_empty());
+        assert!(check_source(
+            "import class Long as JLong from \"java:java.lang.Long\";\nfnc main(): int {\n  return JLong.value;\n}"
+        )
+        .unwrap()
+        .is_empty());
+        assert!(check_source(
+            "import fnc is_odd as odd from \"./parity\";\nfnc main(): int {\n  return odd(1);\n}"
+        )
+        .unwrap()
+        .is_empty());
+        assert!(check_source(
+            "import sleep from pkg \"std.time\";\nfnc main(): int {\n  return sleep(1);\n}"
+        )
+        .unwrap()
+        .is_empty());
+    }
+
+    #[test]
+    fn package_imports_and_direct_paths_bind_final_components() {
+        assert!(check_source(
+            "import pkg '@org/project/package';\nfnc main(): int {\n  return package.value;\n}"
+        )
+        .unwrap()
+        .is_empty());
+        assert!(check_source(
+            "import pkg '@org/project/package' as p;\nfnc main(): int {\n  return p.value;\n}"
+        )
+        .unwrap()
+        .is_empty());
+        assert!(check_source(
+            "import std.collections.HashMap;\nfnc main(): int {\n  return HashMap.value;\n}"
+        )
+        .unwrap()
+        .is_empty());
+        assert!(check_source(
+            "import std.collections as col;\nfnc main(): int {\n  return col.value;\n}"
+        )
+        .unwrap()
+        .is_empty());
+        assert!(check_source(
+            "import namespace std.collections;\nfnc main(): int {\n  return std.collections.value;\n}"
+        )
+        .unwrap()
+        .is_empty());
+    }
+
+    #[test]
+    fn direct_brace_trees_bind_leaves_and_self() {
+        assert!(check_source(
+            "import std.{\n  collections.{HashMap, HashSet},\n  io.{Read, Write},\n};\nfnc main(): int {\n  return HashMap.value + Read.value;\n}"
+        )
+        .unwrap()
+        .is_empty());
+        assert!(check_source(
+            "import std.{\n  collections.{class HashMap, class HashSet as Set},\n  io.{trait Read, trait Write},\n};\nfnc main(): int {\n  return HashMap.value + Set.value + Read.value;\n}"
+        )
+        .unwrap()
+        .is_empty());
+        assert!(check_source(
+            "import std.collections.{self as col, HashMap, HashSet};\nfnc main(): int {\n  return col.value + HashMap.value;\n}"
+        )
+        .unwrap()
+        .is_empty());
+        // A leaf outside the tree is still flagged.
+        assert_eq!(
+            codes(
+                "import std.{collections.{HashMap}};\nfnc main(): int {\n  return HashSet.value;\n}"
+            ),
+            vec![("W_MISSING_IMPORT".to_string(), Severity::Warning, 3, 10)]
+        );
     }
 
     #[test]

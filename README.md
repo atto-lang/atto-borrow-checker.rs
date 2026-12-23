@@ -108,7 +108,9 @@ atto-borrow-check verify-mir <mir.json|-> [--format text|json|jsonl|sarif] [--de
   unterminated strings/comments, unused local bindings, and qualified
   references through namespace aliases that were never imported
   (including grouped `import class (a, b), type (d, e), module() from
-  [pkg] './xyz';` forms with `()` or `[]` groups). These are
+  [pkg] './xyz';` forms with `()` or `[]` groups, kind-inside groups,
+  aliases, `namespace`/`ns`, `import pkg`, and direct brace trees,
+  following `atto-spec/language/static-imports-v2.md`). These are
   pre-checks, **not** borrow proofs.
 - `verify-mir` runs the deep canonical verification
   (`conformance_v1::verdict_for_mir`) over one `atto-borrow-mir-v1`
