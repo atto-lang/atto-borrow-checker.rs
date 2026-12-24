@@ -229,6 +229,38 @@ fn bcv1_source_oracle_families_are_all_registered() {
     }
 }
 
+#[test]
+fn bcv1_ownership_reject_oracles_are_registry_conforming() {
+    // Every ownership-only BCV1 REJECT oracle must be an acceptable
+    // spelling of at least one canonical registry code, so that once
+    // the LLVM admitted subset widens (see
+    // docs/DECISION_2026-12-23_LLVM_BCV1_ADMISSION_WIDENING.md) a
+    // registry-conforming rejection is mechanically checkable. The
+    // four non-ownership oracles (E_BINDING, E_HANDLE, E_POINTER_SYNTAX,
+    // E_CRITICAL_READ_WRITE) are deliberately excluded: they are
+    // checked outside this model.
+    for oracle in [
+        "E_MOVED",                 // BCV1-004, 010
+        "E_BORROW",                // BCV1-006, 008, 016
+        "E_SHARED_MUTATION",       // BCV1-012
+        "E_COPY_SHALLOW_ALIAS",    // BCV1-014
+        "E_COPY_GRAPH_UNPROVEN",   // BCV1-018
+        "E_SHARE_ALIAS",           // BCV1-024
+        "E_WEAK_PROVENANCE",       // BCV1-026
+        "E_PIN_BOUNDARY_TRANSFER", // BCV1-028
+        "E_DROPPED",               // BCV1-030
+        "E_ACTOR_LOAN_ESCAPE",     // BCV1-038
+        "E_LOAN_SUSPEND",          // BCV1-040
+    ] {
+        assert!(
+            conformance_v1::REGISTRY
+                .iter()
+                .any(|info| conformance_v1::code_conforms(oracle, info.code)),
+            "{oracle} has no registry-conforming canonical code"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Wire format
 // ---------------------------------------------------------------------------
