@@ -307,3 +307,30 @@ fn malformed_or_mismatched_descriptors_fail_closed() {
         Err("E_UPGRADE_STATE_ACTOR_TYPE")
     );
 }
+
+#[test]
+fn native_derivable_matches_the_runtime_derive_plan_rules() {
+    // Rules of derive_plan (AttoActorDeployV1.c, common-source #378):
+    // carry same name+type, initialize new, refuse remove/rename/retype.
+    let cases = [
+        // additive: carry all, initialize one
+        ("atto.actor.state.v1|Pricing|0:count:i64:mut|1:cache:Map:mut|2:rate:i64:let|3:hits:i64:mut", true),
+        // reorder only (carry by name)
+        ("atto.actor.state.v1|Pricing|0:rate:i64:let|1:count:i64:mut|2:cache:Map:mut", true),
+        // mutability flip is still a carry
+        ("atto.actor.state.v1|Pricing|0:count:i64:let|1:cache:Map:mut|2:rate:i64:mut", true),
+        // remove: the plan can drop it, but a native runtime must refuse
+        ("atto.actor.state.v1|Pricing|0:count:i64:mut|1:rate:i64:let", false),
+        // rename = drop + initialize: refused
+        ("atto.actor.state.v1|Pricing|0:total:i64:mut|1:cache:Map:mut|2:rate:i64:let", false),
+        // retype: refused
+        ("atto.actor.state.v1|Pricing|0:count:f64:mut|1:cache:Map:mut|2:rate:i64:let", false),
+    ];
+    for (new, derivable) in cases {
+        let plan = plan_state_migration(V1, new).unwrap();
+        assert_eq!(plan.native_derivable(), derivable, "{new}");
+        if derivable {
+            assert!(plan.automatic && plan.rollback_automatic, "{new}");
+        }
+    }
+}
