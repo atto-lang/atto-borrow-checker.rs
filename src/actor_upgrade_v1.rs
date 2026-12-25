@@ -602,6 +602,24 @@ pub struct MigrationPlan {
     pub rollback_automatic: bool,
 }
 
+impl MigrationPlan {
+    /// The subset a native runtime may derive by itself, without an explicit
+    /// migrator. This mirrors `derive_plan` in AttoActorDeployV1.c, which
+    /// atto-common-source #378 (std/deployment.atto) makes normative: carry
+    /// same name and type, initialize new fields, and refuse remove, rename
+    /// or retype. A rename shows up here as a Drop plus an Initialize.
+    ///
+    /// The canonical state string carries no initializers. So a `true` here
+    /// still needs the runtime to check that each Initialize has a constant
+    /// initializer. `false` is final: the runtime must refuse, or run an
+    /// explicit migrator.
+    pub fn native_derivable(&self) -> bool {
+        self.steps
+            .iter()
+            .all(|s| matches!(s, FieldStep::Carry { .. } | FieldStep::Initialize { .. }))
+    }
+}
+
 /// Derive the field-level migration from the old to the new state schema.
 pub fn plan_state_migration(old: &str, new: &str) -> Result<MigrationPlan, &'static str> {
     let old = parse_state_schema(old)?;
