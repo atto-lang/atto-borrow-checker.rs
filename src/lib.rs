@@ -1414,3 +1414,6 @@ pub mod actor_upgrade_v1;
 /// "Propositions as Sessions"): session types, duality, Gay-Hole subtyping
 /// for hot swap, guarded recursion, tree-shaped topologies.
 pub mod session_v1;
+
+/// Incremental L3 cross-check: content-addressed per-function verdict cache.
+pub mod verdict_cache_v1;
