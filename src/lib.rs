@@ -1417,3 +1417,6 @@ pub mod session_v1;
 
 /// Incremental L3 cross-check: content-addressed per-function verdict cache.
 pub mod verdict_cache_v1;
+
+/// Zero-overhead static debug sidecar emitter (`atto.debug.metadata.v1`).
+pub mod debug_metadata_v1;
