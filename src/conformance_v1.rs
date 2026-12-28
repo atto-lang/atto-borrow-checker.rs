@@ -227,6 +227,18 @@ pub const REGISTRY: &[CodeInfo] = &[
     of("E_WAIT_CENSUS_UNATTESTED", CodeClass::Adapter),
     of("E_WAIT_EFFECT_UNKNOWN", CodeClass::Adapter),
     of("E_WAIT_EFFECT_LOWERING", CodeClass::Adapter),
+    // Domain-qualified paired MIR transfer census (mir_v1 paired transfer).
+    of("E_TRANSFER_CENSUS_BUDGET", CodeClass::Budget),
+    of("E_TRANSFER_CENSUS_PRODUCER", CodeClass::Adapter),
+    of("E_TRANSFER_CENSUS_DUPLICATE", CodeClass::Adapter),
+    of("E_TRANSFER_CENSUS_MISSING", CodeClass::Adapter),
+    of("E_TRANSFER_CENSUS_SITE", CodeClass::Adapter),
+    of("E_TRANSFER_CENSUS_EXTRA", CodeClass::Adapter),
+    of("E_TRANSFER_CENSUS_UNATTESTED", CodeClass::Adapter),
+    of("E_TRANSFER_BOUNDARY_UNSUPPORTED", CodeClass::Adapter),
+    of("E_TRANSFER_DOMAIN_OR_BACKING", CodeClass::Adapter),
+    of("E_TRANSFER_BINDING_CHANGED", CodeClass::Adapter),
+    of("E_TRANSFER_OUTCOME_COVERAGE", CodeClass::Adapter),
 ];
 
 pub fn code_info(code: &str) -> Option<&'static CodeInfo> {

@@ -68,6 +68,17 @@ impl DebugBorrowKind {
     }
 }
 
+/// Bookkeeping row for a loan active while emitting static debug metadata:
+/// owner, borrow kind, defining PC, optional site file/line, and reason text.
+type ActiveLoanEntry = (
+    OwnerId,
+    DebugBorrowKind,
+    u64,
+    Option<String>,
+    Option<u32>,
+    String,
+);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaticAllocationSite {
     pub site_id: u32,
@@ -156,17 +167,7 @@ pub fn emit_static_debug_metadata(
     let proof = verify(program)?;
 
     let mut site_by_owner: BTreeMap<OwnerId, StaticAllocationSite> = BTreeMap::new();
-    let mut active_loans: BTreeMap<
-        u32,
-        (
-            OwnerId,
-            DebugBorrowKind,
-            u64,
-            Option<String>,
-            Option<u32>,
-            String,
-        ),
-    > = BTreeMap::new();
+    let mut active_loans: BTreeMap<u32, ActiveLoanEntry> = BTreeMap::new();
     let mut borrow_intervals = Vec::new();
     let mut exit_return_loc: BTreeMap<BlockId, (String, u32)> = BTreeMap::new();
 
