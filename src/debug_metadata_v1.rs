@@ -156,8 +156,17 @@ pub fn emit_static_debug_metadata(
     let proof = verify(program)?;
 
     let mut site_by_owner: BTreeMap<OwnerId, StaticAllocationSite> = BTreeMap::new();
-    let mut active_loans: BTreeMap<u32, (OwnerId, DebugBorrowKind, u64, Option<String>, Option<u32>, String)> =
-        BTreeMap::new();
+    let mut active_loans: BTreeMap<
+        u32,
+        (
+            OwnerId,
+            DebugBorrowKind,
+            u64,
+            Option<String>,
+            Option<u32>,
+            String,
+        ),
+    > = BTreeMap::new();
     let mut borrow_intervals = Vec::new();
     let mut exit_return_loc: BTreeMap<BlockId, (String, u32)> = BTreeMap::new();
 
@@ -184,7 +193,13 @@ pub fn emit_static_debug_metadata(
                 Op::Init { owner, .. } => {
                     site_by_owner.insert(
                         owner,
-                        build_site(owner, CopyDisposition::OriginalAllocation, ctx, &op_file, op_line),
+                        build_site(
+                            owner,
+                            CopyDisposition::OriginalAllocation,
+                            ctx,
+                            &op_file,
+                            op_line,
+                        ),
                     );
                 }
                 Op::Move { into, .. } => {
@@ -204,7 +219,13 @@ pub fn emit_static_debug_metadata(
                 Op::DeepCopy { into, .. } => {
                     site_by_owner.insert(
                         into,
-                        build_site(into, CopyDisposition::ExplicitDeepCopy, ctx, &op_file, op_line),
+                        build_site(
+                            into,
+                            CopyDisposition::ExplicitDeepCopy,
+                            ctx,
+                            &op_file,
+                            op_line,
+                        ),
                     );
                 }
                 Op::Freeze { into, .. } => {
@@ -259,7 +280,14 @@ pub fn emit_static_debug_metadata(
                         });
                     active_loans.insert(
                         loan,
-                        (owner, dbg_kind, pc, Some(op_file.clone()), Some(op_line), reason),
+                        (
+                            owner,
+                            dbg_kind,
+                            pc,
+                            Some(op_file.clone()),
+                            Some(op_line),
+                            reason,
+                        ),
                     );
                 }
                 Op::EndBorrow { loan } => {
@@ -366,7 +394,12 @@ impl StaticDebugMetadata {
             push_kv_str(&mut out, "file", &s.file, false);
             let _ = write!(out, ",\"line\":{},\"col\":{}", s.line, s.col);
             push_kv_str(&mut out, "type_name", &s.type_name, false);
-            push_kv_str(&mut out, "copy_disposition", s.copy_disposition.as_str(), false);
+            push_kv_str(
+                &mut out,
+                "copy_disposition",
+                s.copy_disposition.as_str(),
+                false,
+            );
             out.push_str(",\"reclamation\":");
             write_reclamation(&mut out, &s.reclamation);
             out.push('}');
@@ -527,9 +560,16 @@ mod tests {
         assert_eq!(meta.schema, ATTO_DEBUG_METADATA_SCHEMA);
         assert_eq!(meta.allocation_sites.len(), 2);
 
-        let moved = meta.allocation_sites.iter().find(|s| s.site_id == 2).unwrap();
+        let moved = meta
+            .allocation_sites
+            .iter()
+            .find(|s| s.site_id == 2)
+            .unwrap();
         assert_eq!(moved.type_name, "OrderPayload");
-        assert_eq!(moved.copy_disposition, CopyDisposition::CopyElidedByCompiler);
+        assert_eq!(
+            moved.copy_disposition,
+            CopyDisposition::CopyElidedByCompiler
+        );
         assert_eq!(
             moved.reclamation,
             ReclamationPlan::CompilerManagedDrop {
@@ -589,7 +629,10 @@ mod tests {
 
         let ctx = EmitContext::new("cafebabe", "atto-source.cranelift", "pool.atto");
         let meta = emit_static_debug_metadata(&program, &ctx).unwrap();
-        assert_eq!(meta.allocation_sites[0].reclamation, ReclamationPlan::SharedRefCountZero);
+        assert_eq!(
+            meta.allocation_sites[0].reclamation,
+            ReclamationPlan::SharedRefCountZero
+        );
         assert_eq!(
             meta.allocation_sites[1].reclamation,
             ReclamationPlan::ArenaBulkFree { arena_id: 9 }

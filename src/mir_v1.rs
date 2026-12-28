@@ -463,7 +463,9 @@ pub fn verify_mir_domain_transfers_v1(
                 code,
             };
             let (owner, ticket, phase, flag) = match instruction.operation {
-                Op::ActorSendPrepare { owner, ticket } => (owner, ticket, TransferPhase::Prepare, 1),
+                Op::ActorSendPrepare { owner, ticket } => {
+                    (owner, ticket, TransferPhase::Prepare, 1)
+                }
                 Op::ActorSendCommitOwned { owner, ticket } => {
                     (owner, ticket, TransferPhase::Commit, 2)
                 }
@@ -490,7 +492,9 @@ pub fn verify_mir_domain_transfers_v1(
             let b = &site.binding;
             if !b.source.valid()
                 || !b.destination.valid()
-                || !b.backing.valid_for(b.source.tenant() || b.destination.tenant())
+                || !b
+                    .backing
+                    .valid_for(b.source.tenant() || b.destination.tenant())
                 || !is_hex(&b.evidence_sha256, 64)
                 || b.evidence_sha256.bytes().all(|byte| byte == b'0')
             {
@@ -570,14 +574,26 @@ mod domain_transfer_tests {
                                 },
                             },
                         ),
-                        instruction(2, Op::ActorSendPrepare { owner: 1, ticket: 1 }),
+                        instruction(
+                            2,
+                            Op::ActorSendPrepare {
+                                owner: 1,
+                                ticket: 1,
+                            },
+                        ),
                     ],
                     successors: vec![2, 3],
                 },
                 MirBlock {
                     id: 2,
                     instructions: vec![
-                        instruction(3, Op::ActorSendCommitOwned { owner: 1, ticket: 1 }),
+                        instruction(
+                            3,
+                            Op::ActorSendCommitOwned {
+                                owner: 1,
+                                ticket: 1,
+                            },
+                        ),
                         instruction(4, Op::Return),
                     ],
                     successors: vec![],
@@ -585,7 +601,13 @@ mod domain_transfer_tests {
                 MirBlock {
                     id: 3,
                     instructions: vec![
-                        instruction(5, Op::ActorSendAbortOwned { owner: 1, ticket: 1 }),
+                        instruction(
+                            5,
+                            Op::ActorSendAbortOwned {
+                                owner: 1,
+                                ticket: 1,
+                            },
+                        ),
                         instruction(6, Op::Return),
                     ],
                     successors: vec![],
@@ -630,7 +652,10 @@ mod domain_transfer_tests {
         (function, TransferCensus { producer, sites })
     }
 
-    fn check(function: &MirFunction, census: &TransferCensus) -> Result<Proof, TransferCensusError> {
+    fn check(
+        function: &MirFunction,
+        census: &TransferCensus,
+    ) -> Result<Proof, TransferCensusError> {
         let mut resolver = Resolver {
             called: false,
             permit: true,
