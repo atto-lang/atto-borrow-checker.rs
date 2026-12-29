@@ -1,0 +1,346 @@
+//! Structural obligations for monomorphized typed MIR. This is an opt-in,
+//! bounded, acyclic profile. A type fact alone grants no runtime authority.
+use super::*;
+use std::collections::BTreeMap;
+
+/// Indices reference earlier nodes in the same table. An aggregate includes
+/// every field, enum alternative, closure capture and destructor dependency.
+/// Use WorkerLocal for thread-affine cleanup, including implicit destructors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Scalar,
+    Aggregate(Vec<usize>),
+    /// Owned, movable state with unsynchronized interior mutation.
+    Cell(usize),
+    /// An owned resource with no cross-heap relocation contract.
+    ActorLocal(usize),
+    /// Explicitly immutable backing with an independently retained lifetime.
+    RetainedRead(usize),
+    WorkerLocal,
+    Borrowed,
+    Opaque,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Properties {
+    pub send: bool,
+    pub sync: bool,
+    /// Candidate for a move. Domain, allocator and policy checks still apply.
+    pub actor_move: bool,
+    /// Candidate for a retained read. Publication still requires a lease.
+    pub actor_read: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    Budget,
+    InvalidEdge,
+    Producer,
+    Inventory,
+    SendMismatch(u64),
+    ActorMoveDenied(u64),
+    Unattested,
+    Wait(WaitCensusError),
+    Transfer(TransferCensusError),
+}
+
+/// One pass over a topologically ordered graph. Repeated subgraphs are
+/// evaluated once, without recursion or expansion of shared paths.
+pub fn derive(nodes: &[Shape]) -> Result<Vec<Properties>, Error> {
+    let mut remaining = MAX_MIR_OPERATIONS
+        .checked_sub(nodes.len())
+        .ok_or(Error::Budget)?;
+    let mut facts: Vec<Properties> = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let child = |id: &usize| facts.get(*id).copied().ok_or(Error::InvalidEdge);
+        let scalar = Properties {
+            send: true,
+            sync: true,
+            actor_move: true,
+            actor_read: true,
+        };
+        let value = match node {
+            Shape::Scalar => scalar,
+            Shape::Aggregate(edges) => {
+                remaining = remaining.checked_sub(edges.len()).ok_or(Error::Budget)?;
+                let mut result = scalar;
+                for edge in edges {
+                    let f = child(edge)?;
+                    result.send &= f.send;
+                    result.sync &= f.sync;
+                    result.actor_move &= f.actor_move;
+                    result.actor_read &= f.actor_read;
+                }
+                result
+            }
+            Shape::Cell(id) => {
+                let f = child(id)?;
+                Properties {
+                    send: f.send,
+                    actor_move: f.actor_move,
+                    ..Properties::default()
+                }
+            }
+            Shape::ActorLocal(id) => {
+                let f = child(id)?;
+                Properties {
+                    send: f.send,
+                    sync: f.sync,
+                    ..Properties::default()
+                }
+            }
+            Shape::RetainedRead(id) => {
+                let f = child(id)?;
+                let safe = f.send && f.sync && f.actor_read;
+                if safe {
+                    scalar
+                } else {
+                    Properties::default()
+                }
+            }
+            Shape::WorkerLocal | Shape::Borrowed | Shape::Opaque => Properties::default(),
+        };
+        facts.push(value);
+    }
+    Ok(facts)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inventory {
+    pub producer: Producer,
+    pub nodes: Vec<Shape>,
+    /// Exactly one root for each Init. Moves and copies inherit that root.
+    /// The key is the MIR instruction ID, not the source variable name.
+    pub roots: BTreeMap<u64, usize>,
+}
+
+/// Trusted adapter must reconstruct roots, aliases, resource kinds, all
+/// implicit fields and cleanup from independent typed source evidence.
+/// In particular, check the actual operand type at each prepare after moves.
+pub trait ShapeResolver {
+    fn attest_shapes(&mut self, function: &MirFunction, inventory: &Inventory) -> bool;
+}
+
+/// Compose the structural gate with the canonical paired-send, wait and
+/// mobile-frame checks. Only the final result represents the combined proof.
+pub fn verify(
+    function: &MirFunction,
+    inventory: &Inventory,
+    waits: &WaitCensus,
+    transfers: &TransferCensus,
+    resolver: &mut (impl ShapeResolver + WaitEvidenceResolver + TransferEvidenceResolver),
+) -> Result<Proof, Error> {
+    if inventory.producer != function.producer {
+        return Err(Error::Producer);
+    }
+    if inventory.roots.len() > MAX_MIR_OPERATIONS {
+        return Err(Error::Budget);
+    }
+    let facts = derive(&inventory.nodes)?;
+    validate_and_lower(function).map_err(|e| Error::Wait(WaitCensusError::Canonical(e)))?;
+    // Block storage order need not match dominance order. Resolve the
+    // single-definition owner graph once, including uses on sibling paths.
+    let mut movable = BTreeMap::new();
+    let mut derived = BTreeMap::<crate::OwnerId, Vec<crate::OwnerId>>::new();
+    let mut sends = Vec::new();
+    let mut used = 0;
+    for instruction in function.blocks.iter().flat_map(|block| &block.instructions) {
+        let id = instruction.instruction_id;
+        let root = || {
+            inventory
+                .roots
+                .get(&id)
+                .and_then(|i| facts.get(*i))
+                .ok_or(Error::Inventory)
+        };
+        match instruction.operation {
+            Op::Init { owner, traits } => {
+                if root()?.send != traits.is_send {
+                    return Err(Error::SendMismatch(id));
+                }
+                movable.insert(owner, root()?.actor_move);
+                used += 1;
+            }
+            Op::Move { from, into }
+            | Op::Copy { from, into }
+            | Op::DeepCopy { from, into, .. }
+            | Op::Freeze { from, into, .. }
+            | Op::CopyThrough {
+                owner: from, into, ..
+            } => {
+                derived.entry(from).or_default().push(into);
+            }
+            Op::CriticalCopyI64 { into, .. } => {
+                movable.insert(into, true);
+            }
+            Op::ActorSendPrepare { owner, .. } => sends.push((owner, id)),
+            _ => {}
+        }
+    }
+    if used != inventory.roots.len() {
+        return Err(Error::Inventory);
+    }
+    let mut pending: Vec<_> = movable.keys().copied().collect();
+    while let Some(owner) = pending.pop() {
+        if let Some(children) = derived.remove(&owner) {
+            let allowed = movable[&owner];
+            for child in children {
+                if movable.insert(child, allowed).is_some() {
+                    return Err(Error::Inventory);
+                }
+                pending.push(child);
+            }
+        }
+    }
+    for (owner, id) in sends {
+        if movable.get(&owner) != Some(&true) {
+            return Err(Error::ActorMoveDenied(id));
+        }
+    }
+    if !resolver.attest_shapes(function, inventory) {
+        return Err(Error::Unattested);
+    }
+    verify_mir_domain_transfers_v1(function, transfers, resolver).map_err(Error::Transfer)?;
+    verify_mobile_task_v1(function, waits, resolver).map_err(Error::Wait)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Evidence(bool);
+    impl ShapeResolver for Evidence {
+        fn attest_shapes(&mut self, _: &MirFunction, _: &Inventory) -> bool {
+            self.0
+        }
+    }
+    impl WaitEvidenceResolver for Evidence {
+        fn attest_complete(&mut self, _: &MirFunction, _: &WaitCensus) -> bool {
+            true
+        }
+    }
+    impl TransferEvidenceResolver for Evidence {
+        fn attest_complete(&mut self, _: &MirFunction, _: &TransferCensus) -> bool {
+            true
+        }
+    }
+    #[test]
+    fn shared_reads_require_the_entire_reachable_graph() {
+        use Shape::*;
+        let f = derive(&[
+            Scalar,
+            Cell(0),
+            Aggregate(vec![0, 1]),
+            RetainedRead(2),
+            ActorLocal(0),
+            RetainedRead(4),
+            RetainedRead(0),
+        ])
+        .unwrap();
+        assert!(f[2].send && f[2].actor_move && !f[2].sync);
+        assert_eq!(f[3], Properties::default());
+        assert!(f[4].send && f[4].sync && !f[4].actor_move);
+        assert_eq!(f[5], Properties::default());
+        assert!(f[6].actor_read);
+    }
+    #[test]
+    fn invalid_or_excessive_graphs_fail_closed() {
+        assert_eq!(derive(&[Shape::Cell(0)]), Err(Error::InvalidEdge));
+        assert_eq!(
+            derive(&[Shape::Scalar, Shape::Aggregate(vec![0; MAX_MIR_OPERATIONS])]),
+            Err(Error::Budget)
+        );
+        let mut chain = vec![Shape::WorkerLocal];
+        for i in 0..20000 {
+            chain.push(Shape::Aggregate(vec![i, i]));
+        }
+        assert!(!derive(&chain).unwrap().last().unwrap().send);
+    }
+    #[test]
+    fn check_claims_before_worker_migration() {
+        let (f, w) = super::super::mobile_tests::frame(
+            true,
+            Op::Freeze {
+                from: 1,
+                into: 2,
+                deep_proven: true,
+            },
+        );
+        let t = TransferCensus {
+            producer: f.producer.clone(),
+            sites: vec![],
+        };
+        let mut inventory = Inventory {
+            producer: f.producer.clone(),
+            nodes: vec![Shape::Scalar, Shape::Aggregate(vec![0])],
+            roots: BTreeMap::from([(1, 1)]),
+        };
+        let check = |i: &Inventory| verify(&f, i, &w, &t, &mut Evidence(true));
+        check(&inventory).unwrap();
+        assert_eq!(
+            verify(&f, &inventory, &w, &t, &mut Evidence(false)),
+            Err(Error::Unattested)
+        );
+        for bad in [Shape::WorkerLocal, Shape::Opaque, Shape::Borrowed] {
+            inventory.nodes[0] = bad;
+            assert_eq!(check(&inventory), Err(Error::SendMismatch(1)));
+        }
+        inventory.nodes[0] = Shape::Scalar;
+        inventory.roots.insert(42, 0);
+        assert_eq!(check(&inventory), Err(Error::Inventory));
+        inventory.roots.clear();
+        assert_eq!(check(&inventory), Err(Error::Inventory));
+        inventory.producer.function_id += 1;
+        assert_eq!(check(&inventory), Err(Error::Producer));
+    }
+    #[test]
+    fn worker_send_does_not_authorize_mail() {
+        let (mut f, t) = super::super::domain_transfer_tests::fixture();
+        // Move from an earlier block stored after the send blocks.
+        let mut init = f.blocks[0].instructions[0].clone();
+        if let Op::Init { owner, .. } = &mut init.operation {
+            *owner = 9;
+        }
+        f.blocks[0].instructions[0].instruction_id = 7;
+        f.blocks[0].instructions[0].source_node_id = 107;
+        f.blocks[0].instructions[0].operation = Op::Move { from: 9, into: 1 };
+        f.blocks.push(MirBlock {
+            id: 4,
+            instructions: vec![init],
+            successors: vec![1],
+        });
+        f.entry = 4;
+        f.expected_instruction_ids.push(7);
+        let mut w = WaitCensus {
+            producer: f.producer.clone(),
+            sites: vec![],
+        };
+        for b in &f.blocks {
+            for (ordinal, i) in b.instructions.iter().enumerate() {
+                w.sites.push(WaitSite {
+                    block: b.id,
+                    ordinal,
+                    instruction_id: i.instruction_id,
+                    source_node_id: i.source_node_id,
+                    effect: WaitEffect::NoWait,
+                });
+            }
+        }
+        let mut inventory = Inventory {
+            producer: f.producer.clone(),
+            nodes: vec![Shape::Scalar, Shape::ActorLocal(0)],
+            roots: BTreeMap::from([(1, 1)]),
+        };
+        assert_eq!(
+            verify(&f, &inventory, &w, &t, &mut Evidence(true)),
+            Err(Error::ActorMoveDenied(2))
+        );
+        inventory.nodes[1] = Shape::Aggregate(vec![0]);
+        verify(&f, &inventory, &w, &t, &mut Evidence(true)).unwrap();
+        let mut missing = t.clone();
+        missing.sites.pop();
+        assert!(matches!(
+            verify(&f, &inventory, &w, &missing, &mut Evidence(true)),
+            Err(Error::Transfer(_))
+        ));
+    }
+}

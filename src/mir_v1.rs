@@ -5,6 +5,7 @@
 //! not an independent authentication of the source compiler or its emitted code.
 
 use std::collections::BTreeSet;
+pub mod concurrency;
 
 use crate::{verify, verify_with_shadow_v0, Block, Diagnostic, Op, Program, Proof, ShadowEventV0};
 
@@ -571,7 +572,7 @@ mod domain_transfer_tests {
         }
     }
 
-    fn fixture() -> (MirFunction, TransferCensus) {
+    pub(super) fn fixture() -> (MirFunction, TransferCensus) {
         let producer = Producer {
             compiler_git_sha: "a".repeat(40),
             source_sha256: "b".repeat(64),
@@ -837,7 +838,7 @@ mod mobile_tests {
         }
     }
 
-    fn frame(send: bool, middle: Op) -> (MirFunction, WaitCensus) {
+    pub(super) fn frame(send: bool, middle: Op) -> (MirFunction, WaitCensus) {
         let producer = Producer {
             compiler_git_sha: "a".repeat(40),
             source_sha256: "b".repeat(64),
