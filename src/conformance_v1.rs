@@ -137,6 +137,8 @@ pub const REGISTRY: &[CodeInfo] = &[
     semantic("E_PIN_STORAGE_TRANSFER", &["E_PIN_BOUNDARY_TRANSFER"]),
     // Tasks and actors.
     semantic("E_TASK_CAPTURE_PROOF", &["E_TASK_CAPTURE"]),
+    semantic("E_TASK_RESUME_SEND", &["E_TASK_RESUME_SEND"]),
+    semantic("E_TASK_RESUME_PIN", &["E_PIN_BOUNDARY_TRANSFER"]),
     semantic("E_ACTOR_BORROW_ESCAPE", &["E_ACTOR_LOAN_ESCAPE"]),
     semantic("E_ACTOR_SEND_PROOF_REQUIRED", &["E_ACTOR_SEND"]),
     semantic("E_ACTOR_COPY_SEND_PROOF_REQUIRED", &["E_ACTOR_SEND"]),
