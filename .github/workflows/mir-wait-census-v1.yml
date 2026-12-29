@@ -1,0 +1,44 @@
+name: Typed MIR wait census (host only)
+on:
+  pull_request:
+    paths:
+      - 'src/mir_v1.rs'
+      - 'tests/mir_wait_census_v1.rs'
+      - 'formal/verify_wait_census_v1.mjs'
+      - 'formal/wait-census-v1.smt2'
+      - '.github/workflows/mir-wait-census-v1.yml'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check source identity and host model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node formal/verify_wait_census_v1.mjs
+      - name: Rust regression tests
+        run: |
+          cargo test --locked --test mir_wait_census_v1
+          cargo test --locked --release --test mir_wait_census_v1
+      - name: Install solver
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Check expected proof and counterexample outcomes
+        run: |
+          python3 -I - <<'PY'
+          import subprocess
+          r = subprocess.run(["z3", "-smt2", "formal/wait-census-v1.smt2"], capture_output=True, text=True, timeout=30, check=True)
+          assert not r.stderr and r.stdout.splitlines() == ["unsat"] * 5 + ["sat"] * 3, repr(r)
+          print("HOST_ABSTRACTION_ONLY", r.stdout.splitlines())
+          PY

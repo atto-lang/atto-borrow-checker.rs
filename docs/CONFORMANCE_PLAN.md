@@ -144,10 +144,26 @@ These match the existing contract vocabulary: `NOT_EXECUTED`,
 | **java** | `OwnershipChecker.java` (≈6.7k lines, AST-driven); `BorrowMirAuditV1` observer covers only straight-line Copy-parameter functions | free text | tag diagnostics with registry codes; extend the observer to emit `atto-borrow-backend-report-v1`; L2+L3 |
 | **llvm** | `OwnershipCfg.hpp` powerset lattice (joins and loops); `OwnershipChecker.cpp` | `runtime_error` strings | L1 adapter over `OwnershipCfg::Graph`; map `DropIfOwned` → `UnknownEffect` |
 | **net** | no standalone ownership module found outside tests | — | locate the checker; L2 first |
-| **forge** | `include/atto/ownership_v1.hpp` | — | L1 adapter |
+| **forge** | `include/atto/ownership_v1.hpp` (host runtime handles only; no CFG engine — see survey below) | — | L2 rejects-only; L1 inapplicable until a CFG ownership engine exists |
 | **cranelift** | `src/frontend.rs` rejects ownership/lifetime syntax at stage 0 (`tests/borrow_mir_negative_admission.rs` `include_str!`s the vendored corpus) | — | link this crate directly; repoint that test at the pinned corpus |
 | **wasm** | contract doc only | — | L2 via the shared Rust frontend; worker-transfer fences later |
 | **js**, **hdl** | none | — | L2 rejects-only until an engine exists |
+
+### Forge L1 survey (2026-12-23, `atto-source.forge` `9117f966`)
+
+`include/atto/ownership_v1.hpp` is a host-reference runtime, not an
+ownership engine: `UniqueGraph`, `FrozenOwner`/`FrozenShared`/`FrozenWeak`,
+`Pinned` and `OwnedResource` are handle types over validated node graphs
+(`checked_graph`), with domain/generation permits. It has no CFG, no
+entry state, no borrow/loan/move/drop operations and no verdicts, so a
+graph adapter cannot feed it the canonical corpus — any adapter would
+have to reimplement the canonical rules itself, which L1 forbids
+("not a JS model of it"). The compiler likewise rejects ownership
+syntax as backend-unsupported (`WITH_BACKEND_UNSUPPORTED`,
+`OWNERSHIP_BANG_BACKEND_UNSUPPORTED` in `compiler/frontend.cpp`).
+Forge therefore has no L1 path until a CFG ownership engine is built;
+its first conformance step is L2 rejects-only, like `js`/`hdl`. The
+2026-11-21 survey row above ("L1 adapter") was wrong on this point.
 
 ### Remove vendored drift
 
@@ -257,6 +273,28 @@ Also note that `cargo test` on atto-source.rs main does not compile: several
 `tests/*.rs` still `use oreslang_source_rs`. Per-target runs are needed
 until that is fixed.
 
+### M1 re-run (2026-12-23, `atto-source.rs` `3b3ab70a8`)
+
+Re-ran the exporter over all 694 `tests/fixtures/{pass,fail}` programs
+(1,109 function records) and cross-checked with `atto-borrow-conform`
+at this repo's `65b48a5`. `origin/main` (`ab476295e`) does not build
+(missing modules), so the last buildable exporter commit was used.
+
+| Class | Count |
+|---|---|
+| AGREE | 441 |
+| BACKEND_PERMISSIVE | **0**: no unsound accept found |
+| CODE_MISMATCH | 0 |
+| BACKEND_STRICTER | 2 |
+| NON_OWNERSHIP_REJECT | 349 |
+| NOT_EXPORTED | 317 |
+
+The 2 `BACKEND_STRICTER` cases are the same known compiler limits as the
+original run: mutable scalar loans (`fail/168`) and borrowing a temporary
+(`fail/170`). No new adapter defects surfaced. This is L3 evidence only:
+it says the export matches what the compiler decided, not that codegen
+is safe, and it does not promote any BCV1/L2 row.
+
 ## M5: zero-GC memory plans
 
 For every accepted function, the checker emits a drop plan (`src/drop_plan_v1.rs`)
@@ -316,7 +354,7 @@ names its `engine` (`v0` or `cyclic_v1`), and the summary counts
 `decidedByCyclicV1`. Use `--engine v0` for strict-V0 classification.
 
 The corpus is `conformance/graph-cases-hybrid-v1.json` (header `"engine":
-"hybrid"`, 18 cases). `tests/hybrid_v1.rs` checks three properties:
+"hybrid"`, 27 cases). `tests/hybrid_v1.rs` checks three properties:
 
 - every case conforms;
 - V0 cannot decide the case, or already agrees on it;

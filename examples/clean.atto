@@ -1,0 +1,6 @@
+import class (a, b), type (d, e), module() from './xyz';
+
+fnc main(): int {
+  let int count = 42;
+  return a.value + d.value + count;
+}

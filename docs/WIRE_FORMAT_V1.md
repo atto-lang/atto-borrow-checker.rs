@@ -21,7 +21,7 @@ is invalid.
 | `op` | fields |
 |---|---|
 | `Init` | `owner`, `copy`, `send` (booleans: type-checker facts, never guesses) |
-| `Read`, `Write`, `Drop`, `RelocateStorage`, `TaskCaptureCopy`, `TaskCaptureMove`, `ActorHopBorrow`, `ActorSendMove`, `ActorSendCopy` | `owner` |
+| `Read`, `Write`, `Drop`, `DropIfOwned`, `RelocateStorage`, `TaskCaptureCopy`, `TaskCaptureMove`, `ActorHopBorrow`, `ActorSendMove`, `ActorSendCopy` | `owner` |
 | `Borrow` | `owner`, `loan`, `kind` (`Shared` \| `Mutable`) |
 | `ReadThrough`, `WriteThrough` | `owner`, `loan` (access only through that live loan) |
 | `CopyThrough` | `owner`, `loan`, `into`, `detachedProven` (detached Copy snapshot through a loan) |

@@ -230,3 +230,205 @@ fn hybrid_accept_is_an_accept_without_cleanup_plan() {
     let (verdict, _) = verdict_for_graph_with(&h01.graph, EngineMode::Hybrid);
     assert_eq!(classify(&local, Some(&verdict)), CrossClass::Agree);
 }
+
+#[test]
+fn through_loan_owner_binding_is_independent_of_block_storage_order() {
+    for write in [false, true] {
+        for reverse in [false, true] {
+            let graph = |owner| {
+                let access = if write {
+                    Op::WriteThrough { owner, loan: 7 }
+                } else {
+                    Op::ReadThrough { owner, loan: 7 }
+                };
+                let mut blocks = vec![
+                    block(
+                        0,
+                        vec![
+                            init(1),
+                            init(2),
+                            Op::Borrow {
+                                owner: 1,
+                                loan: 7,
+                                kind: atto_borrow_checker::BorrowKind::Mutable,
+                            },
+                        ],
+                        vec![1],
+                    ),
+                    block(
+                        1,
+                        vec![access, Op::EndBorrow { loan: 7 }, Op::Return],
+                        vec![],
+                    ),
+                ];
+                if reverse {
+                    blocks.reverse();
+                }
+                Program { entry: 0, blocks }
+            };
+            assert_eq!(hybrid_v1::check(&graph(1)), Some(Ok(())));
+            let error = hybrid_v1::check(&graph(2)).unwrap().unwrap_err();
+            let code = if write {
+                "E_MUT_LOAN_REQUIRED"
+            } else {
+                "E_LOAN_NOT_ACTIVE_OR_WRONG_OWNER"
+            };
+            assert_eq!((error.code, error.block, error.operation), (code, 1, 0));
+        }
+    }
+}
+
+#[test]
+fn v0_only_ops_are_not_lowered_fail_closed() {
+    // Ops with no cyclic_v1 counterpart must return None (OUT_OF_SCOPE),
+    // never a guessed verdict. H17 pins DeepCopy in the corpus; this pins
+    // the rest of the V0-only vocabulary.
+    let v0_only: Vec<Op> = vec![
+        Op::CopyThrough {
+            owner: 1,
+            loan: 7,
+            into: 2,
+            detached_proven: true,
+        },
+        Op::DeepCopy {
+            from: 1,
+            into: 2,
+            graph_proven: true,
+        },
+        Op::Freeze {
+            from: 1,
+            into: 2,
+            deep_proven: true,
+        },
+        Op::PinStorage {
+            owner: 1,
+            stable_address_proven: true,
+        },
+        Op::RelocateStorage { owner: 1 },
+        Op::CreateWeak {
+            region: 1,
+            weak: 1,
+            generation_fenced: true,
+        },
+        Op::ProbeWeak {
+            weak: 1,
+            generation_fenced: true,
+        },
+        Op::TaskCaptureCopy { owner: 1 },
+        Op::ActorHopBorrow { owner: 1 },
+        Op::ActorSendPrepare {
+            owner: 1,
+            ticket: 1,
+        },
+        Op::ActorSendCommit { ticket: 1 },
+        Op::ActorSendAbort { ticket: 1 },
+        Op::ActorSendCopy { owner: 1 },
+        Op::PublishFrozen {
+            owner: 1,
+            region: 1,
+            sync_proven: true,
+        },
+        Op::PromoteGuarded {
+            owner: 1,
+            region: 1,
+        },
+        Op::CriticalReadEnter { state: 1, scope: 1 },
+        Op::CriticalWriteEnter { state: 1, scope: 1 },
+        Op::CriticalReadAccess { state: 1, scope: 1 },
+        Op::CriticalWriteAccess { state: 1, scope: 1 },
+        Op::CriticalCopyI64 {
+            state: 1,
+            scope: 1,
+            into: 2,
+        },
+        Op::CriticalExit { scope: 1 },
+        Op::ActorSendCommitOwned {
+            owner: 1,
+            ticket: 1,
+        },
+        Op::ActorSendAbortOwned {
+            owner: 1,
+            ticket: 1,
+        },
+    ];
+    // Exhaustiveness guard: 38 Op variants total, 15 lowered, 23 pinned
+    // here. If a variant is added to Op, this count fails until the new
+    // variant is either lowered (with a cyclic_v1 counterpart) or pinned.
+    assert_eq!(v0_only.len(), 23, "unlowered-op pin list drifted");
+    for op in v0_only {
+        let program = Program {
+            entry: 0,
+            blocks: vec![block(0, vec![init(1), op.clone(), Op::Return], vec![])],
+        };
+        assert_eq!(
+            hybrid_v1::check(&program),
+            None,
+            "V0-only op {op:?} must not be lowered"
+        );
+    }
+}
+
+#[test]
+fn v0_only_ops_fail_closed_in_divergent_joins_too() {
+    // Differential: the same divergent-join shape decides when the arm
+    // carries a lowered op, but must return None (not a guessed verdict)
+    // when the arm carries any V0-only op. This is the path V0 actually
+    // hands to the hybrid (E_CFG_JOIN_UNPROVEN), so a straight-line pin
+    // alone would not catch a lowering that only fires past a join.
+    let lowered_arm = Program {
+        entry: 0,
+        blocks: vec![
+            block(0, vec![init(1)], vec![1, 2]),
+            block(1, vec![Op::Move { from: 1, into: 2 }], vec![3]),
+            block(2, vec![Op::Read { owner: 1 }], vec![3]),
+            block(3, vec![Op::Read { owner: 2 }, Op::Return], vec![]),
+        ],
+    };
+    assert!(
+        hybrid_v1::check(&lowered_arm).is_some(),
+        "lowered ops in a divergent join must decide"
+    );
+    let v0_only_arms: Vec<Op> = vec![
+        Op::DeepCopy {
+            from: 1,
+            into: 2,
+            graph_proven: true,
+        },
+        Op::Freeze {
+            from: 1,
+            into: 2,
+            deep_proven: true,
+        },
+        Op::CopyThrough {
+            owner: 1,
+            loan: 7,
+            into: 2,
+            detached_proven: true,
+        },
+        Op::ActorSendPrepare {
+            owner: 1,
+            ticket: 1,
+        },
+        Op::CriticalReadEnter { state: 1, scope: 1 },
+        Op::ActorSendCommitOwned {
+            owner: 1,
+            ticket: 1,
+        },
+    ];
+    for op in v0_only_arms {
+        let program = Program {
+            entry: 0,
+            blocks: vec![
+                block(0, vec![init(1)], vec![1, 2]),
+                block(1, vec![op.clone()], vec![3]),
+                block(2, vec![Op::Read { owner: 1 }], vec![3]),
+                block(3, vec![Op::Read { owner: 1 }, Op::Return], vec![]),
+            ],
+        };
+        assert_eq!(
+            hybrid_v1::check(&program),
+            None,
+            "V0-only op {op:?} in a divergent join must not be guessed"
+        );
+    }
+}

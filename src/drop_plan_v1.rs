@@ -115,6 +115,8 @@ struct Facts {
     copy: BTreeSet<OwnerId>,
     transferred: BTreeSet<OwnerId>,
     regions: BTreeSet<SharedRegionId>,
+    /// Owners released by a DropIfOwned while only MAY-owned (in-loop flags).
+    flagged_inline: BTreeSet<OwnerId>,
 }
 
 fn introduce(facts: &mut Facts, owner: OwnerId, is_copy: bool) {
@@ -176,6 +178,14 @@ fn apply(op: &Op, state: &mut State, facts: &mut Facts) -> Result<(), &'static s
             state.own(into);
         }
         Op::Drop { owner } => state.release(owner),
+        // MAY-but-not-MUST owned here: the release is guarded by the owner's
+        // runtime drop flag. Monotone under the fixpoint (MAY grows, MUST shrinks).
+        Op::DropIfOwned { owner } => {
+            if state.may.contains(&owner) && !state.must.contains(&owner) {
+                facts.flagged_inline.insert(owner);
+            }
+            state.release(owner);
+        }
         Op::TaskCaptureMove { owner } | Op::ActorSendMove { owner } => {
             facts.transferred.insert(owner);
             state.release(owner);
@@ -279,6 +289,10 @@ fn hybrid_exit_orders(
                         .position(|&o| o == owner)
                         .ok_or("E_DROP_ORDER_STATE")?;
                     live.remove(position);
+                }
+                Op::DropIfOwned { owner } => {
+                    // Path-sensitive: present on this path means owned here.
+                    live.retain(|&o| o != owner);
                 }
                 Op::Read { .. }
                 | Op::Write { .. }
@@ -457,7 +471,7 @@ pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
         hybrid_exit_orders(program, &index, entry, &facts.copy)?
     };
     let mut exit_drops = BTreeMap::new();
-    let mut flagged_owners = BTreeSet::new();
+    let mut flagged_owners = facts.flagged_inline.clone();
     for (i, block) in program.blocks.iter().enumerate() {
         if !block.successors.is_empty() {
             continue;
@@ -499,6 +513,158 @@ pub fn plan(program: &Program) -> Result<DropPlan, &'static str> {
     });
 }
 
+/// A point where a backend may panic or trap: before operation `operation`
+/// of block `block` runs (`operation == len` means after the block's last op,
+/// at its terminator).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PanicSite {
+    pub block: BlockId,
+    pub operation: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OrderedState {
+    state: State,
+    /// Heap owners currently MAY-owned, in acquisition order.
+    order: Vec<OwnerId>,
+    /// Two paths acquired common owners in different orders.
+    conflict: bool,
+}
+
+impl OrderedState {
+    fn sync(&mut self, facts: &Facts) {
+        let may = &self.state.may;
+        self.order.retain(|owner| may.contains(owner));
+        let mut fresh: Vec<OwnerId> = may
+            .iter()
+            .copied()
+            .filter(|o| !facts.copy.contains(o) && !self.order.contains(o))
+            .collect();
+        fresh.sort_unstable();
+        self.order.extend(fresh);
+    }
+
+    fn join(&mut self, other: &OrderedState) -> bool {
+        let before = self.clone();
+        self.state.join(&other.state);
+        let position: BTreeMap<OwnerId, usize> = self
+            .order
+            .iter()
+            .enumerate()
+            .map(|(i, &o)| (o, i))
+            .collect();
+        let common: Vec<usize> = other
+            .order
+            .iter()
+            .filter_map(|o| position.get(o).copied())
+            .collect();
+        if common.windows(2).any(|w| w[0] > w[1]) || other.conflict {
+            self.conflict = true;
+        }
+        for &owner in &other.order {
+            if !self.order.contains(&owner) {
+                self.order.push(owner);
+            }
+        }
+        return *self != before;
+    }
+}
+
+/// Drops a backend must run when it leaves the function abnormally (panic,
+/// checked-arithmetic trap, guest failure) at each `site`: every heap owner
+/// MAY-owned there, in reverse acquisition order, flag-guarded when it is not
+/// MUST-owned. Loans need no action: a panic exit ends them all.
+///
+/// The whole graph must be plannable (`plan` succeeds). Each site then fails
+/// closed on its own: `E_PANIC_SITE` (no such block/operation, or the block is
+/// unreachable), `E_DROP_ORDER_PATH_DEPENDENT` (paths reaching the site
+/// acquired common owners in different orders) or `E_PANIC_PENDING_SEND` (a
+/// mailbox escrow is in flight, so ownership is neither here nor delivered).
+pub fn panic_drops(
+    program: &Program,
+    sites: &[PanicSite],
+) -> Result<BTreeMap<PanicSite, Result<Vec<ExitDrop>, &'static str>>, &'static str> {
+    plan(program)?;
+    let index: BTreeMap<BlockId, usize> = program
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.id, i))
+        .collect();
+    let entry = index[&program.entry];
+    let mut facts = Facts::default();
+    let mut incoming: Vec<Option<OrderedState>> = vec![None; program.blocks.len()];
+    incoming[entry] = Some(OrderedState::default());
+    let mut queue = VecDeque::from([entry]);
+    let mut queued = vec![false; program.blocks.len()];
+    queued[entry] = true;
+    let mut work = 0usize;
+    while let Some(i) = queue.pop_front() {
+        queued[i] = false;
+        let block = &program.blocks[i];
+        work = work.saturating_add(1 + block.operations.len());
+        if work > MAX_WORK {
+            return Err("E_CFG_BUDGET");
+        }
+        let mut state = incoming[i].clone().expect("queued blocks have a state");
+        for op in &block.operations {
+            apply(op, &mut state.state, &mut facts)?;
+            state.sync(&facts);
+        }
+        for succ in &block.successors {
+            let j = index[succ];
+            let changed = match &mut incoming[j] {
+                slot @ None => {
+                    *slot = Some(state.clone());
+                    true
+                }
+                Some(existing) => existing.join(&state),
+            };
+            if changed && !queued[j] {
+                queued[j] = true;
+                queue.push_back(j);
+            }
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    for &site in sites {
+        let result = (|| {
+            let &i = index.get(&site.block).ok_or("E_PANIC_SITE")?;
+            let block = &program.blocks[i];
+            if site.operation > block.operations.len() {
+                return Err("E_PANIC_SITE");
+            }
+            let mut state = incoming[i].clone().ok_or("E_PANIC_SITE")?;
+            let mut scratch = Facts {
+                copy: facts.copy.clone(),
+                ..Facts::default()
+            };
+            for op in &block.operations[..site.operation] {
+                apply(op, &mut state.state, &mut scratch)?;
+                state.sync(&scratch);
+            }
+            if state.conflict {
+                return Err("E_DROP_ORDER_PATH_DEPENDENT");
+            }
+            if !state.state.pending_may.is_empty() {
+                return Err("E_PANIC_PENDING_SEND");
+            }
+            return Ok(state
+                .order
+                .iter()
+                .rev()
+                .map(|&owner| ExitDrop {
+                    owner,
+                    flagged: !state.state.must.contains(&owner),
+                })
+                .collect());
+        })();
+        out.insert(site, result);
+    }
+    return Ok(out);
+}
+
 #[cfg(test)]
 mod order_tests {
     use super::*;
@@ -510,6 +676,63 @@ mod order_tests {
             static_exit_order(&paths),
             Err("E_DROP_ORDER_PATH_DEPENDENT")
         );
+    }
+
+    // Independent bounded oracle: enumerate all ordered subsets of three
+    // owners and every possible global destruction order. No graph/topological
+    // sorting is used in the oracle.
+    #[test]
+    fn static_order_agrees_with_exhaustive_three_owner_path_oracle() {
+        let paths = [
+            vec![],
+            vec![1],
+            vec![2],
+            vec![3],
+            vec![1, 2],
+            vec![1, 3],
+            vec![2, 1],
+            vec![2, 3],
+            vec![3, 1],
+            vec![3, 2],
+            vec![1, 2, 3],
+            vec![1, 3, 2],
+            vec![2, 1, 3],
+            vec![2, 3, 1],
+            vec![3, 1, 2],
+            vec![3, 2, 1],
+        ];
+        let permutations = &paths[10..];
+        let respects = |order: &[OwnerId], path: &[OwnerId]| {
+            let filtered: Vec<_> = order
+                .iter()
+                .copied()
+                .filter(|owner| path.contains(owner))
+                .collect();
+            filtered.iter().copied().eq(path.iter().rev().copied())
+        };
+        // Every set of up to three possible acquisition histories (including
+        // empty histories), with repetitions collapsed by BTreeSet.
+        for a in 0..paths.len() {
+            for b in a..paths.len() {
+                for c in b..paths.len() {
+                    let histories =
+                        BTreeSet::from([paths[a].clone(), paths[b].clone(), paths[c].clone()]);
+                    let expected = permutations
+                        .iter()
+                        .any(|order| histories.iter().all(|path| respects(order, path)));
+                    let actual = static_exit_order(&histories);
+                    if expected {
+                        let order = actual.unwrap();
+                        let union: BTreeSet<_> = histories.iter().flatten().copied().collect();
+                        assert_eq!(order.len(), union.len());
+                        assert_eq!(order.iter().copied().collect::<BTreeSet<_>>(), union);
+                        assert!(histories.iter().all(|path| respects(&order, path)));
+                    } else {
+                        assert_eq!(actual, Err("E_DROP_ORDER_PATH_DEPENDENT"));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

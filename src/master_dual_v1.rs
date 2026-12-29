@@ -68,6 +68,7 @@ pub fn verify_dual_profile(
                 Op::Read { owner } => Some(COp::Read(Place::root(*owner))),
                 Op::Write { owner } => Some(COp::Write(Place::root(*owner))),
                 Op::Drop { owner } => Some(COp::Drop(Place::root(*owner))),
+                Op::DropIfOwned { owner } => Some(COp::DropIfOwned(Place::root(*owner))),
                 Op::Borrow { owner, loan, kind } => Some(COp::Borrow {
                     loan: *loan,
                     place: Place::root(*owner),

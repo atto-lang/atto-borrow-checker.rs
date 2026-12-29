@@ -217,6 +217,28 @@ pub const REGISTRY: &[CodeInfo] = &[
     of("E_SHADOW_EVENT_BUDGET", CodeClass::Budget),
     of("E_MIR_CFG_BUDGET", CodeClass::Budget),
     of("E_MIR_INVENTORY_BUDGET", CodeClass::Budget),
+    // Wait census (mir_v1::verify_mir_wait_census_v1).
+    of("E_WAIT_CENSUS_BUDGET", CodeClass::Budget),
+    of("E_WAIT_CENSUS_PRODUCER", CodeClass::Adapter),
+    of("E_WAIT_CENSUS_DUPLICATE", CodeClass::Adapter),
+    of("E_WAIT_CENSUS_MISSING", CodeClass::Adapter),
+    of("E_WAIT_CENSUS_SITE", CodeClass::Adapter),
+    of("E_WAIT_CENSUS_EXTRA", CodeClass::Adapter),
+    of("E_WAIT_CENSUS_UNATTESTED", CodeClass::Adapter),
+    of("E_WAIT_EFFECT_UNKNOWN", CodeClass::Adapter),
+    of("E_WAIT_EFFECT_LOWERING", CodeClass::Adapter),
+    // Domain-qualified paired MIR transfer census (mir_v1 paired transfer).
+    of("E_TRANSFER_CENSUS_BUDGET", CodeClass::Budget),
+    of("E_TRANSFER_CENSUS_PRODUCER", CodeClass::Adapter),
+    of("E_TRANSFER_CENSUS_DUPLICATE", CodeClass::Adapter),
+    of("E_TRANSFER_CENSUS_MISSING", CodeClass::Adapter),
+    of("E_TRANSFER_CENSUS_SITE", CodeClass::Adapter),
+    of("E_TRANSFER_CENSUS_EXTRA", CodeClass::Adapter),
+    of("E_TRANSFER_CENSUS_UNATTESTED", CodeClass::Adapter),
+    of("E_TRANSFER_BOUNDARY_UNSUPPORTED", CodeClass::Adapter),
+    of("E_TRANSFER_DOMAIN_OR_BACKING", CodeClass::Adapter),
+    of("E_TRANSFER_BINDING_CHANGED", CodeClass::Adapter),
+    of("E_TRANSFER_OUTCOME_COVERAGE", CodeClass::Adapter),
 ];
 
 pub fn code_info(code: &str) -> Option<&'static CodeInfo> {
@@ -935,8 +957,15 @@ impl CrossClass {
 }
 
 pub fn classify(local: &LocalVerdict, canonical: Option<&Verdict>) -> CrossClass {
+    return classify_outcome(local, canonical.map(Verdict::code));
+}
+
+/// `classify` over a verdict summary: `None` = not exported, `Some(None)` =
+/// canonical ACCEPT, `Some(Some(code))` = canonical REJECT. Used by the
+/// incremental verdict cache, which stores outcomes rather than proofs.
+pub fn classify_outcome(local: &LocalVerdict, canonical: Option<Option<&str>>) -> CrossClass {
     let canonical_class = canonical
-        .and_then(Verdict::code)
+        .flatten()
         .map(|code| code_info(code).map_or(CodeClass::Adapter, |info| info.class));
     if canonical_class == Some(CodeClass::Adapter) {
         return CrossClass::AdapterDefect;
@@ -957,10 +986,10 @@ pub fn classify(local: &LocalVerdict, canonical: Option<&Verdict>) -> CrossClass
         return CrossClass::OutOfScope;
     }
     return match (local.accept, canonical) {
-        (true, Verdict::Accept(_)) => CrossClass::Agree,
-        (true, Verdict::Reject { .. }) => CrossClass::BackendPermissive,
-        (false, Verdict::Accept(_)) => CrossClass::BackendStricter,
-        (false, Verdict::Reject { code, .. }) => {
+        (true, None) => CrossClass::Agree,
+        (true, Some(_)) => CrossClass::BackendPermissive,
+        (false, None) => CrossClass::BackendStricter,
+        (false, Some(code)) => {
             if code_conforms(local.code.as_deref().unwrap_or_default(), code) {
                 CrossClass::Agree
             } else {

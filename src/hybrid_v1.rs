@@ -12,9 +12,13 @@
 //! Scope and trust boundary:
 //! - Only the root-level ownership subset with an exact `cyclic_v1`
 //!   counterpart is lowered: `Init`, `Read`, `Write`, `Borrow`,
-//!   `WriteThrough`, `EndBorrow`, `Move`, `Copy`, `Drop`, `Suspend`,
-//!   `TaskCaptureMove`, `ActorSendMove` and `Return`. Any other operation
-//!   returns `None` and the caller keeps V0's model-limit verdict.
+//!   `ReadThrough`, `WriteThrough`, `EndBorrow`, `Move`, `Copy`, `Drop`,
+//!   `DropIfOwned`, `Suspend`, `TaskCaptureMove`, `ActorSendMove` and
+//!   `Return` (15 of the 38 `Op` variants). Any other operation returns
+//!   `None` and the caller keeps V0's model-limit verdict. The remaining
+//!   23 variants are pinned by `tests/hybrid_v1.rs` in both straight-line
+//!   and divergent-join shapes; see
+//!   `docs/DECISION_2026-12-23_HYBRID_V0_ONLY_OPS.md`.
 //! - An accepted hybrid graph has NO V0 cleanup plan. It is a conformance
 //!   verdict about ownership safety of the submitted graph; it never
 //!   authorizes code emission for a program V0 rejects.
@@ -129,6 +133,7 @@ fn lower(program: &Program) -> Option<Result<Lowered, Diagnostic>> {
                 Op::Read { owner }
                 | Op::Write { owner }
                 | Op::Drop { owner }
+                | Op::DropIfOwned { owner }
                 | Op::TaskCaptureMove { owner }
                 | Op::ActorSendMove { owner } => {
                     referenced.insert(owner);
@@ -141,17 +146,38 @@ fn lower(program: &Program) -> Option<Result<Lowered, Diagnostic>> {
                         }
                     }
                 }
-                Op::ReadThrough { owner, loan } | Op::WriteThrough { owner, loan } => {
+                Op::ReadThrough { owner, .. } | Op::WriteThrough { owner, .. } => {
                     referenced.insert(owner);
-                    if loan_owner.get(&loan).is_some_and(|o| *o != owner) {
-                        return None;
-                    }
                 }
                 Op::EndBorrow { .. } | Op::Suspend | Op::Return => {}
                 _ => return None, // outside the lowered subset
             }
         }
     }
+    // The cyclic operation retains only LoanId, not the source owner.
+    // Validate the complete definition census before erasing that operand.
+    // A block vector is not execution order; definitions can occur later
+    // in the vector even when they dominate the use in the CFG.
+    let ordered_blocks: BTreeMap<_, _> = program
+        .blocks
+        .iter()
+        .map(|block| (block.id, block))
+        .collect();
+    for block in ordered_blocks.values() {
+        for (index, op) in block.operations.iter().enumerate() {
+            let (owner, loan, code) = match *op {
+                Op::ReadThrough { owner, loan } => {
+                    (owner, loan, "E_LOAN_NOT_ACTIVE_OR_WRONG_OWNER")
+                }
+                Op::WriteThrough { owner, loan } => (owner, loan, "E_MUT_LOAN_REQUIRED"),
+                _ => continue,
+            };
+            if loan_owner.get(&loan).is_some_and(|o| *o != owner) {
+                return Some(Err(diag(code, block.id, index)));
+            }
+        }
+    }
+
     // Destinations inherit the source's facts (V0 Move/Copy semantics).
     // Bounded: each pass either adds a destination or stops.
     for _ in 0..=traits.len() + introduced.len() {
@@ -241,6 +267,7 @@ fn lower(program: &Program) -> Option<Result<Lowered, Diagnostic>> {
                     push(cyclic_v1::Op::Reinitialize(place(into)));
                 }
                 Op::Drop { owner } => push(cyclic_v1::Op::Drop(place(owner))),
+                Op::DropIfOwned { owner } => push(cyclic_v1::Op::DropIfOwned(place(owner))),
                 Op::Suspend => push(cyclic_v1::Op::Suspend),
                 Op::TaskCaptureMove { owner } | Op::ActorSendMove { owner } => {
                     push(cyclic_v1::Op::Transfer(place(owner)))

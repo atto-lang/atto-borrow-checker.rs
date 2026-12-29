@@ -4,16 +4,17 @@
 //! Exit status: 0 conformant, 1 nonconformant, 2 usage or input error.
 //! Output is JSON Lines on stdout; the final line is a `summary` object.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::process::ExitCode;
 
 use atto_borrow_checker::conformance_v1::{
-    self, compare_graph_results, cross_check_with, decode_backend_record, decode_graph_corpus,
-    decode_graph_result, run_graph_corpus, CrossPolicy, GraphCorpus, ReportInventory, REGISTRY,
+    self, compare_graph_results, decode_backend_record, decode_graph_corpus, decode_graph_result,
+    run_graph_corpus, CrossPolicy, GraphCorpus, ReportInventory, REGISTRY,
 };
 use atto_borrow_checker::conformance_v1::{EngineMode, Verdict};
 use atto_borrow_checker::hybrid_v1::Engine;
+use atto_borrow_checker::verdict_cache_v1;
 use atto_borrow_checker::wire_v1::{self, parse_json, write_json, Json, MAX_DOCUMENT_BYTES};
 
 const USAGE: &str = "usage:
@@ -26,7 +27,10 @@ const USAGE: &str = "usage:
       Canonically verify one atto-borrow-mir-v1 function.
   atto-borrow-conform verify-mir-paired-sends-v1 <mir.json|->
       Strict paired-settlement verification, without hybrid fallback.
-  atto-borrow-conform cross-check <report.jsonl|-> [--allow-stricter|--require-agreement] [--source-inventory <inventory.json>] [--require-mir] [--engine v0|hybrid]
+  atto-borrow-conform cross-check <report.jsonl|-> [--allow-stricter|--require-agreement] [--source-inventory <inventory.json>] [--require-mir] [--engine v0|hybrid] [--cache-dir <dir>]
+      L3: re-verify each backend-exported function and classify disagreement.
+      --cache-dir reuses per-function verdicts keyed on canonical MIR content
+      and the checker binary hash (incremental; see verdict_cache_v1).|hybrid]
       L3: re-verify each backend-exported function and classify disagreement.
       --require-agreement fails any record without a matching canonical verdict.
       --source-inventory binds the report to independent source and function identities and requires agreement.
@@ -241,7 +245,13 @@ fn cmd_cross_check(
     mode: EngineMode,
     require_agreement: bool,
     source_inventory_path: Option<&str>,
+    cache_dir: Option<&str>,
 ) -> Result<bool, String> {
+    let mut cache = cache_dir
+        .map(verdict_cache_v1::VerdictCache::for_current_exe)
+        .transpose()?;
+    let mut reverified_sources: BTreeSet<String> = BTreeSet::new();
+    let mut all_sources: BTreeSet<String> = BTreeSet::new();
     let inventory_doc = source_inventory_path
         .map(|path| parse_doc(path).map(|doc| (path, doc)))
         .transpose()?;
@@ -263,18 +273,29 @@ fn cmd_cross_check(
                 .map_err(|e| format!("{path}:{line}: {e}"))?;
         }
         records += 1;
-        let (canonical, class) = cross_check_with(&record, mode);
-        // Zero-GC plan for every canonically accepted exported function.
-        let memory = match (&canonical, record.mir.as_ref()) {
-            (Some((verdict, _)), Ok(mir)) => {
-                conformance_v1::memory_plan(verdict, &conformance_v1::program_of_mir(mir))
+        all_sources.insert(record.source_path.clone());
+        let misses_before = cache.as_ref().map(|c| c.stats.misses + c.stats.uncacheable);
+        // Canonical verdict + zero-GC plan, reused per function when cached.
+        let outcome = record.mir.as_ref().ok().map(|mir| match cache.as_mut() {
+            Some(cache) => cache.outcome(mir, mode),
+            None => verdict_cache_v1::compute(mir, mode),
+        });
+        if let (Some(before), Some(cache)) = (misses_before, cache.as_ref()) {
+            if cache.stats.misses + cache.stats.uncacheable != before {
+                reverified_sources.insert(record.source_path.clone());
             }
-            _ => None,
-        };
-        if let Some(plan) = &memory {
-            *strategies.entry(plan.strategy.name()).or_default() += 1;
         }
-        if matches!(canonical, Some((_, Engine::CyclicV1))) {
+        let class = conformance_v1::classify_outcome(
+            &record.local,
+            outcome.as_ref().map(|o| o.code.as_deref()),
+        );
+        if let Some(strategy) = outcome.as_ref().and_then(|o| o.strategy) {
+            *strategies.entry(strategy).or_default() += 1;
+        }
+        if outcome
+            .as_ref()
+            .is_some_and(|o| o.engine == Engine::CyclicV1)
+        {
             cyclic_decided += 1;
         }
         let fails = if require_agreement {
@@ -316,15 +337,14 @@ fn cmd_cross_check(
                 ),
                 (
                     "canonical",
-                    canonical
-                        .as_ref()
-                        .map_or(Json::Null, |(v, e)| canonical_json(v, *e)),
+                    outcome.as_ref().map_or(Json::Null, |o| o.canonical.clone()),
                 ),
                 (
                     "memory",
-                    memory
+                    outcome
                         .as_ref()
-                        .map_or(Json::Null, conformance_v1::memory_json),
+                        .and_then(|o| o.memory.clone())
+                        .unwrap_or(Json::Null),
                 ),
                 (
                     "mirUnavailable",
@@ -371,6 +391,21 @@ fn cmd_cross_check(
     if source_inventory_path.is_some() {
         summary.push(("sourceInventoryChecked", Json::Bool(true)));
     }
+    if let Some(cache) = &cache {
+        summary.push((
+            "cache",
+            obj(vec![
+                ("hits", Json::Int(cache.stats.hits)),
+                ("misses", Json::Int(cache.stats.misses)),
+                ("uncacheable", Json::Int(cache.stats.uncacheable)),
+                ("sources", Json::Int(all_sources.len() as u64)),
+                (
+                    "sourcesReverified",
+                    Json::Int(reverified_sources.len() as u64),
+                ),
+            ]),
+        ));
+    }
     println!("{}", write_json(&obj(vec![("summary", obj(summary))])));
     return Ok(failures == 0);
 }
@@ -403,6 +438,7 @@ fn run(args: &[String]) -> Result<bool, String> {
             let mut mode = EngineMode::Hybrid;
             let mut require_agreement = false;
             let mut source_inventory_path = None;
+            let mut cache_dir = None;
             let mut flags = flags.iter();
             while let Some(flag) = flags.next() {
                 match *flag {
@@ -421,6 +457,15 @@ fn run(args: &[String]) -> Result<bool, String> {
                                 .ok_or("--source-inventory needs a path")?,
                         );
                         require_agreement = true;
+                    }
+                    "--cache-dir" => {
+                        cache_dir = Some(
+                            flags
+                                .next()
+                                .copied()
+                                .filter(|path| !path.starts_with('-'))
+                                .ok_or("--cache-dir needs a directory")?,
+                        );
                     }
                     "--engine" => {
                         mode = flags
@@ -448,6 +493,7 @@ fn run(args: &[String]) -> Result<bool, String> {
                 mode,
                 require_agreement,
                 source_inventory_path,
+                cache_dir,
             )
         }
         ["registry"] => cmd_registry(),

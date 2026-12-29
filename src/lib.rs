@@ -50,6 +50,9 @@ pub mod reference_capability_mir_v1;
 /// Real host-side Arc/Weak, immutable graph, and Pin<Box<T>> safety model.
 /// Native guest admission still requires independently verified compiler IR.
 pub mod runtime_capabilities_v1;
+/// Lexical source pre-checks (unused bindings, missing imports,
+/// unbalanced delimiters) for the `atto-borrow-check` CLI.
+pub mod source_precheck_v1;
 /// Source-only path verifier for checked cancellation/lease cleanup and
 /// physical descendant retirement; not a guest scheduler/runtime proof.
 pub mod task_cancel_unwind_v1;
@@ -150,6 +153,13 @@ pub enum Op {
         graph_proven: bool,
     },
     Drop {
+        owner: OwnerId,
+    },
+    /// Drop-if-owned: release the owner on paths where it is still owned and
+    /// do nothing where it was already consumed. A backend lowers it to a
+    /// one-bit runtime drop flag (STATIC_WITH_FLAGS, still zero-GC). Afterwards
+    /// the owner is definitely not owned. The owner must have been introduced.
+    DropIfOwned {
         owner: OwnerId,
     },
     /// Consume an exclusive owner into a deeply immutable, distinct owner.
@@ -329,6 +339,7 @@ fn shadow_kind(op: &Op) -> (&'static str, Option<OwnerId>) {
         Op::Copy { from, .. } => ("COPY", Some(from)),
         Op::DeepCopy { from, .. } => ("DEEP_COPY", Some(from)),
         Op::Drop { owner } => ("DROP", Some(owner)),
+        Op::DropIfOwned { owner } => ("DROP_IF_OWNED", Some(owner)),
         Op::Freeze { from, .. } => ("FREEZE", Some(from)),
         Op::PinStorage { owner, .. } => ("PIN_STORAGE", Some(owner)),
         Op::RelocateStorage { owner } => ("RELOCATE_STORAGE", Some(owner)),
@@ -440,6 +451,7 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
         | Op::WriteThrough { owner, .. }
         | Op::CopyThrough { owner, .. }
         | Op::Drop { owner }
+        | Op::DropIfOwned { owner }
         | Op::PinStorage { owner, .. }
         | Op::RelocateStorage { owner }
         | Op::TaskCaptureCopy { owner }
@@ -766,6 +778,17 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
                 return Err(bad("E_BORROW_CONFLICT"));
             }
             state.live.remove(&owner);
+        }
+        Op::DropIfOwned { owner } => {
+            if !state.ever_owned.contains(&owner) {
+                return Err(bad("E_USE_AFTER_MOVE_OR_DROP"));
+            }
+            if is_live(state, owner) {
+                if has_any_loan(state, owner) {
+                    return Err(bad("E_BORROW_CONFLICT"));
+                }
+                state.live.remove(&owner);
+            }
         }
         Op::Freeze {
             from,
@@ -1368,8 +1391,10 @@ pub mod conformance_v1;
 /// Hybrid conformance verdict: V0, then cyclic_v1 past V0 join/cycle limits.
 pub mod hybrid_v1;
 
+pub mod cleanup_inventory_v1;
 /// Drop elaboration and memory strategy (zero-GC bridge for AOT backends).
 pub mod drop_plan_v1;
+pub mod dynamic_cleanup_v1;
 
 /// Restricted explicit channel move escrow lowering for independently checked CFGs.
 pub mod channel_send_v1;
@@ -1389,3 +1414,9 @@ pub mod actor_upgrade_v1;
 /// "Propositions as Sessions"): session types, duality, Gay-Hole subtyping
 /// for hot swap, guarded recursion, tree-shaped topologies.
 pub mod session_v1;
+
+/// Incremental L3 cross-check: content-addressed per-function verdict cache.
+pub mod verdict_cache_v1;
+
+/// Zero-overhead static debug sidecar emitter (`atto.debug.metadata.v1`).
+pub mod debug_metadata_v1;

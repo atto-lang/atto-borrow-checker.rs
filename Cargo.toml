@@ -14,6 +14,10 @@ path = "src/lib.rs"
 name = "atto-cfg-ssa-check"
 path = "src/bin/atto_cfg_ssa_check.rs"
 
+[[bin]]
+name = "atto-borrow-check"
+path = "src/bin/atto-borrow-check.rs"
+
 [dependencies]
 
 [lints.clippy]
