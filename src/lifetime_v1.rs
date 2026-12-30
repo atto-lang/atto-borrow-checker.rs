@@ -328,12 +328,14 @@ impl Lifetimes {
         }
     }
     /// Verify a terminal failure edge without changing its ordinary
-    /// continuation. The source trace supplies reverse evaluation order;
-    /// neither omitted nor duplicated active rights are admissible.
+    /// continuation. The source trace supplies reverse evaluation order.
+    /// Incoming external owners remain registered; only their call-local
+    /// loans may be ended. Omitted or duplicated active rights are invalid.
     pub(crate) fn verify_terminal_cleanup(
         &self,
         loans: impl Iterator<Item = LoanId>,
         mut owners: impl Iterator<Item = OwnerId>,
+        retained: &BTreeSet<OwnerId>,
     ) -> Result<(), Error> {
         let mut failed = self.clone();
         for loan in loans {
@@ -344,7 +346,7 @@ impl Lifetimes {
             .iter()
             .rev()
             .flat_map(|scope| scope.owners.iter().rev())
-            .filter(|owner| self.owners.contains_key(owner));
+            .filter(|owner| self.owners.contains_key(owner) && !retained.contains(owner));
         for &owner in expected {
             if owners.next() != Some(owner) {
                 return Err(Error::CannotDropBorrowedOwner);
@@ -357,7 +359,7 @@ impl Lifetimes {
         if !failed.loans.is_empty() {
             return Err(Error::LiveLoanAtExit);
         }
-        if !failed.owners.is_empty() {
+        if failed.owners.keys().copied().collect::<BTreeSet<_>>() != *retained {
             return Err(Error::CannotDropBorrowedOwner);
         }
         Ok(())

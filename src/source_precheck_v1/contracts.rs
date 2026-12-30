@@ -4,7 +4,7 @@
 //! still requires a typed MIR comparison. An unsupported shape is never a pass.
 mod fields;
 use super::{tokenize, Token, TokenKind};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -20,6 +20,7 @@ pub enum Error {
     ReadonlyField,
     Consumed,
     Ambiguous,
+    Syntax,
 }
 
 impl Error {
@@ -36,6 +37,7 @@ impl Error {
             Self::Conflict => "E_BORROW",
             Self::Consumed => "E_MOVED",
             Self::Ambiguous => "E_BORROW_AMBIGUOUS",
+            Self::Syntax => "E_SYNTAX",
             Self::ReadonlyField => "E_MUTABILITY",
         }
     }
@@ -107,269 +109,6 @@ impl<'a> Input<'a> {
             return Err(Unsupported);
         }
         self.0 = &self.0[2..];
-        Ok(())
-    }
-    fn borrowed(&mut self, class: &str, regions: &BTreeSet<&str>) -> Check<&'a str> {
-        self.need("Borrow")?;
-        self.need("<")?;
-        self.need(class)?;
-        self.need(",").map_err(|_| Binder)?;
-        self.need("lt").map_err(|_| Binder)?;
-        self.need("=").map_err(|_| Binder)?;
-        let region = self.id().map_err(|_| Binder)?;
-        if !regions.contains(region) {
-            return Err(Binder);
-        }
-        self.need(">")?;
-        Ok(region)
-    }
-    fn origin(&mut self, inputs: &BTreeMap<&str, &str>, result: &str) -> Check<()> {
-        self.need("return")?;
-        let name = self.id()?;
-        if name == "new" || inputs.get(name).copied() != Some(result) {
-            return Err(Origin);
-        }
-        self.need(";")
-    }
-    fn selector(&mut self, class: &'a str) -> Check<Selector<'a>> {
-        self.need("fnc")?;
-        let name = self.id()?;
-        self.need("<")?;
-        let mut regions = BTreeSet::new();
-        loop {
-            let keyword = self.0.first().and_then(Token::word).ok_or(Unsupported)?;
-            if !matches!(keyword, "lt" | "lifetime") {
-                return Err(Unsupported);
-            }
-            self.bang(keyword).map_err(|_| Binder)?;
-            let region = self.id().map_err(|_| Binder)?;
-            if matches!(region, "lt" | "lifetime" | "static") || !regions.insert(region) {
-                return Err(Binder);
-            }
-            if self.eat(">") {
-                break;
-            }
-            self.need(",")?;
-        }
-        self.need("(")?;
-        let condition = if self.eat("bool") {
-            let cond = self.id()?;
-            self.need(",")?;
-            Some(cond)
-        } else {
-            None
-        };
-        let mut inputs = BTreeMap::new();
-        loop {
-            let region = self.borrowed(class, &regions)?;
-            let param = self.id()?;
-            if Some(param) == condition || inputs.insert(param, region).is_some() {
-                return Err(Unsupported);
-            }
-            if self.eat(")") {
-                break;
-            }
-            self.need(",")?;
-        }
-        self.arrow()?;
-        let result = self.borrowed(class, &regions)?;
-        self.need("{")?;
-        if self.eat("if") {
-            self.need(condition.ok_or(Unsupported)?)?;
-            self.need("do")?;
-            self.origin(&inputs, result)?;
-            self.need("fi")?;
-        }
-        self.origin(&inputs, result)?;
-        self.need("}")?;
-        Ok(Selector {
-            name,
-            class,
-            with_bool: condition.is_some(),
-            arity: inputs.len(),
-        })
-    }
-}
-
-struct Selector<'a> {
-    name: &'a str,
-    class: &'a str,
-    with_bool: bool,
-    arity: usize,
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ty {
-    Owner,
-    Int,
-    Bool,
-    Consumed,
-}
-
-struct Body<'a> {
-    selector: Selector<'a>,
-    fields: BTreeSet<&'a str>,
-    vars: BTreeMap<&'a str, Ty>,
-    projections: usize,
-}
-impl<'a> Body<'a> {
-    fn lookup(&self, name: &str) -> Check<Ty> {
-        match self.vars.get(name) {
-            Some(Ty::Consumed) => Err(Moved),
-            Some(ty) => Ok(*ty),
-            None => Err(Unsupported),
-        }
-    }
-    fn arg(&self, input: &mut Input<'a>, ty: Ty) -> Check<()> {
-        let name = input.id()?;
-        if (ty == Ty::Bool && matches!(name, "true" | "false")) || self.lookup(name)? == ty {
-            Ok(())
-        } else {
-            Err(Unsupported)
-        }
-    }
-    fn atom(&mut self, input: &mut Input<'a>, depth: u8) -> Check<Ty> {
-        if input.eat("(") {
-            let ty = self.scalar(input, 0, depth + 1)?;
-            input.need(")")?;
-            return Ok(ty);
-        }
-        if input
-            .0
-            .first()
-            .is_some_and(|t| matches!(t.kind, TokenKind::Number(_) | TokenKind::Mark('-')))
-        {
-            input.number()?;
-            return Ok(Ty::Int);
-        }
-        let name = input.id()?;
-        if name == self.selector.name {
-            input.need("(")?;
-            if self.selector.with_bool {
-                self.arg(input, Ty::Bool)?;
-                input.need(",")?;
-            }
-            for index in 0..self.selector.arity {
-                if index > 0 {
-                    input.need(",")?;
-                }
-                self.arg(input, Ty::Owner)?;
-            }
-            input.need(")")?;
-            if !input.eat(".") {
-                return Err(Escape);
-            }
-            self.projections += 1;
-        } else {
-            let ty = self.lookup(name)?;
-            if ty != Ty::Owner {
-                return Ok(ty);
-            }
-            input.need(".")?;
-        }
-        if !self.fields.contains(input.id()?) {
-            return Err(Unsupported);
-        }
-        Ok(Ty::Int)
-    }
-    fn expr(&mut self, input: &mut Input<'a>) -> Check<Ty> {
-        self.scalar(input, 0, 0)
-    }
-    fn scalar(&mut self, input: &mut Input<'a>, minimum: u8, depth: u8) -> Check<Ty> {
-        if depth > 48 {
-            return Err(Unsupported);
-        }
-        let mut ty = self.atom(input, depth)?;
-        while let Some(token) = input.0.first() {
-            let (level, width, operand, result) = match &token.kind {
-                TokenKind::Mark('|') if input.adjacent('|', '|') => (1, 2, Ty::Bool, Ty::Bool),
-                TokenKind::Mark('&') if input.adjacent('&', '&') => (2, 2, Ty::Bool, Ty::Bool),
-                TokenKind::Word(op) if op == "eq" || op == "neq" => (3, 1, Ty::Int, Ty::Bool),
-                TokenKind::Mark(op @ ('<' | '>')) => (
-                    4,
-                    if input.adjacent(*op, '=') { 2 } else { 1 },
-                    Ty::Int,
-                    Ty::Bool,
-                ),
-                TokenKind::Mark('+' | '-') => (5, 1, Ty::Int, Ty::Int),
-                TokenKind::Mark('*' | '/') => (6, 1, Ty::Int, Ty::Int),
-                _ => break,
-            };
-            if level < minimum {
-                break;
-            }
-            input.0 = &input.0[width..];
-            if ty != operand || self.scalar(input, level + 1, depth + 1)? != operand {
-                return Err(Unsupported);
-            }
-            ty = result;
-        }
-        Ok(ty)
-    }
-    fn binding(&mut self, input: &mut Input<'a>) -> Check<()> {
-        let declared = if input.eat("bool") {
-            Some(Ty::Bool)
-        } else if input.eat("int") {
-            Some(Ty::Int)
-        } else {
-            None
-        };
-        let name = input.id()?;
-        input.need("=")?;
-        let ty = if input.eat("new") {
-            input.need(self.selector.class)?;
-            input.need("(")?;
-            for n in 0..self.fields.len() {
-                if n > 0 {
-                    input.need(",")?;
-                }
-                input.number()?;
-            }
-            input.need(")")?;
-            Ty::Owner
-        } else if input.0.first().and_then(Token::word) == Some("take") {
-            input.bang("take")?;
-            let source = input.id()?;
-            if self.lookup(source)? != Ty::Owner {
-                return Err(Unsupported);
-            }
-            self.vars.insert(source, Ty::Consumed);
-            Ty::Owner
-        } else {
-            self.expr(input)?
-        };
-        if declared.is_some_and(|t| t != ty)
-            || name == self.selector.name
-            || self.vars.insert(name, ty).is_some()
-        {
-            return Err(Unsupported);
-        }
-        input.need(";")
-    }
-    fn verify(&mut self, input: &mut Input<'a>) -> Check<()> {
-        while input.eat("val") {
-            self.binding(input)?;
-        }
-        while input.eat("if") {
-            if self.expr(input)? != Ty::Bool {
-                return Err(Unsupported);
-            }
-            input.need("do")?;
-            input.need("return")?;
-            if self.expr(input)? != Ty::Int {
-                return Err(Unsupported);
-            }
-            input.need(";")?;
-            input.need("fi")?;
-        }
-        input.need("return")?;
-        if self.expr(input)? != Ty::Int {
-            return Err(Unsupported);
-        }
-        input.need(";")?;
-        input.need("}")?;
-        if !input.0.is_empty() || self.projections == 0 {
-            return Err(Unsupported);
-        }
         Ok(())
     }
 }
@@ -447,6 +186,12 @@ pub fn verify(source: &str) -> Check<()> {
         return Err(Unsupported);
     }
     let (tokens, findings) = tokenize(source).ok_or(Unsupported)?;
+    if findings
+        .iter()
+        .any(|finding| finding.severity == super::Severity::Error)
+    {
+        return Err(Syntax);
+    }
     if !findings.is_empty()
         || tokens
             .iter()
@@ -481,14 +226,26 @@ pub fn verify(source: &str) -> Check<()> {
         input.id()?;
         input.need(";")?;
     }
-    // The bounded ordinary-call and quantified selector profiles have
-    // distinct signature grammars. Each parser still consumes the whole source.
-    if let Some(index) = input.0.iter().position(|token| token.word() == Some("fnc")) {
-        let deferred = index > 0 && input.0[index - 1].word() == Some("susp");
-        let quantified = input.0.get(index + 2).is_some_and(|token| token.mark('<'));
-        if !deferred && !quantified {
-            return fields::verify(&mut input);
-        }
+    // Source ownership and return-origin checks use one ordinary nominal
+    // profile. Keep the existing deferred-call admission gate separate.
+    let index = input
+        .0
+        .iter()
+        .position(|token| token.word() == Some("fnc"))
+        .ok_or(Unsupported)?;
+    let deferred_profile = index > 0 && input.0[index - 1].word() == Some("susp");
+    if !deferred_profile {
+        // Preserve the reference named-lifetime wire alias for a consumed
+        // origin, independently of the compiler-facing ordinary E_MOVED code.
+        let quantified = input
+            .0
+            .windows(3)
+            .any(|tokens| tokens[0].word() == Some("fnc") && tokens[2].mark('<'));
+        let verdict = fields::verify(&mut input);
+        return match verdict {
+            Err(Consumed) if quantified => Err(Moved),
+            other => other,
+        };
     }
     input.need("define")?;
     input.need("class")?;
@@ -507,18 +264,8 @@ pub fn verify(source: &str) -> Check<()> {
     if fields.is_empty() {
         return Err(Unsupported);
     }
-    if input.eat("susp") {
-        return deferred(&mut input, class, &fields);
-    }
-    let selector = input.selector(class)?;
-    main_header(&mut input, false)?;
-    Body {
-        selector,
-        fields,
-        vars: BTreeMap::new(),
-        projections: 0,
-    }
-    .verify(&mut input)
+    input.need("susp")?;
+    deferred(&mut input, class, &fields)
 }
 
 #[cfg(test)]
@@ -570,14 +317,14 @@ mod tests {
             Err(Moved)
         );
         assert_eq!(verify(&SOURCE.replace(").data;", ");")), Err(Escape));
-        assert_eq!(
-            verify(
-                &SOURCE
-                    .replace("return pick", "val t = pick")
-                    .replace(").data;", "); return t.data;")
-            ),
-            Err(Escape)
-        );
+        let stored = SOURCE
+            .replace("return pick", "val t = pick")
+            .replace(").data;", "); return t.data;");
+        assert_eq!(verify(&stored), Ok(()));
+        let ambiguous = stored
+            .replace("lt=y", "lt=x")
+            .replace("fi return a;", "fi return b;");
+        assert_eq!(verify(&ambiguous), Err(Escape));
         assert_eq!(verify(&SOURCE.replace("p, q).", "q, q).")), Ok(()));
     }
 
