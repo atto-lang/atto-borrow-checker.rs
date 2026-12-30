@@ -1,20 +1,24 @@
-//! Synchronous one-input projections. Resolve the returned place from
-//! source, then replay caller loans through their final scalar read.
+//! Bounded synchronous nominal calls and one-input returned projections.
+//! Resolve formal slots, places and ownership from source, then independently
+//! replay caller loans through their final use. Indirect calls, unknown effects
+//! and exceptional control flow remain outside this profile.
 use super::{Check, Error::*, Input, TokenKind};
 use crate::lifetime_v1::{resolve_return_contract, BorrowedFormal, Lifetimes};
 use crate::{BorrowKind, LoanId, OwnerId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 struct Field<'a> {
     name: &'a str,
     ty: &'a str,
     through: bool,
+    rebind: bool,
     default: bool,
 }
-type Layouts<'a> = BTreeMap<&'a str, Field<'a>>;
+type Layouts<'a> = BTreeMap<&'a str, Vec<Field<'a>>>;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
+    Value,
     Read,
     Write,
     Take,
@@ -24,25 +28,32 @@ enum Output<'a> {
     Write,
     View(&'a str),
     Scalar,
+    Owned(&'a str),
+}
+struct Formal<'a> {
+    name: &'a str,
+    ty: &'a str,
+    mode: Mode,
 }
 struct Function<'a> {
-    params: Vec<(&'a str, Mode)>,
+    params: Vec<Formal<'a>>,
     output: Output<'a>,
 }
 type Functions<'a> = BTreeMap<&'a str, Function<'a>>;
 
 #[derive(Clone, Copy)]
 enum Local<'a> {
-    Owned(&'a str, OwnerId),
+    Owned(&'a str, OwnerId, bool),
     View(&'a str, OwnerId, LoanId),
     Int,
 }
 enum Event {
-    Lend(OwnerId, LoanId),
-    Read(OwnerId, LoanId),
-    Write(OwnerId, LoanId),
-    Inspect(OwnerId),
+    Own(OwnerId),
+    Lend(OwnerId, LoanId, BorrowKind),
+    Use(OwnerId, LoanId, BorrowKind),
     Move(OwnerId),
+    Drop(OwnerId),
+    Unwind,
 }
 
 #[derive(Default)]
@@ -54,80 +65,91 @@ struct Trace {
 impl Trace {
     fn own(&mut self) -> OwnerId {
         self.owners += 1;
+        self.events.push(Event::Own(self.owners));
         self.owners
     }
-    fn lend(&mut self, owner: OwnerId) -> LoanId {
+    fn lend(&mut self, owner: OwnerId, kind: BorrowKind) -> LoanId {
         self.loans += 1;
-        self.events.push(Event::Lend(owner, self.loans));
+        self.events.push(Event::Lend(owner, self.loans, kind));
         self.loans
+    }
+    fn inspect(&mut self, owner: OwnerId) {
+        let loan = self.lend(owner, BorrowKind::Shared);
+        self.events
+            .push(Event::Use(owner, loan, BorrowKind::Shared));
     }
     fn replay(self) -> Check<()> {
         let events = self.events;
-        let count = self.owners;
-        let mut moved = std::collections::BTreeSet::new();
-        if events.is_empty() {
+        let mut dead = BTreeSet::new();
+        let mut owned = BTreeSet::new();
+        let mut live_loans = BTreeSet::new();
+        if self.owners == 0 || self.owners > 256 || self.loans > 512 || events.len() > 8192 {
             return Err(Unsupported);
         }
-
         let mut life = Lifetimes::new();
-        for owner in 1..=count {
-            life.own(owner).map_err(|_| Unsupported)?;
-        }
         let mut last = BTreeMap::new();
         for (point, event) in events.iter().enumerate() {
-            if let Event::Lend(_, loan) | Event::Read(_, loan) = *event {
+            if let Event::Lend(_, loan, _) | Event::Use(_, loan, _) = *event {
                 last.insert(loan, point);
             }
         }
         for (point, event) in events.iter().enumerate() {
             let root = match *event {
-                Event::Lend(id, _)
-                | Event::Read(id, _)
-                | Event::Inspect(id)
-                | Event::Write(id, _)
-                | Event::Move(id) => id,
+                Event::Own(id)
+                | Event::Lend(id, _, _)
+                | Event::Use(id, _, _)
+                | Event::Move(id)
+                | Event::Drop(id) => id,
+                Event::Unwind => {
+                    life.verify_terminal_cleanup(
+                        live_loans.iter().rev().copied(),
+                        owned.iter().rev().copied(),
+                    )
+                    .map_err(|_| Unsupported)?;
+                    continue;
+                }
             };
-            if moved.contains(&root) {
+            if dead.contains(&root) {
                 return Err(Consumed);
             }
-            let id = match *event {
-                Event::Inspect(_) => continue,
-                Event::Move(owner) => {
-                    life.drop_owner(owner).map_err(|e| match e {
+            let loan = match *event {
+                Event::Own(owner) => {
+                    life.own(owner).map_err(|_| Unsupported)?;
+                    owned.insert(owner);
+                    continue;
+                }
+                Event::Move(owner) | Event::Drop(owner) => {
+                    life.drop_owner(owner).map_err(|error| match error {
                         crate::lifetime_v1::Error::CannotDropBorrowedOwner => Conflict,
                         _ => Unsupported,
                     })?;
-                    moved.insert(owner);
+                    owned.remove(&owner);
+                    dead.insert(owner);
                     continue;
                 }
-                Event::Lend(owner, loan) => {
-                    life.borrow_implicit(owner, loan, BorrowKind::Shared)
-                        .map_err(|_| Unsupported)?;
-                    loan
-                }
-                Event::Read(owner, loan) => {
-                    life.check_loan_access(owner, loan, BorrowKind::Shared)
-                        .map_err(|_| Origin)?;
-                    loan
-                }
-                Event::Write(owner, loan) => {
-                    life.borrow_implicit(owner, loan, BorrowKind::Mutable)
-                        .map_err(|e| match e {
+                Event::Lend(owner, loan, kind) => {
+                    life.borrow_implicit(owner, loan, kind)
+                        .map_err(|error| match error {
                             crate::lifetime_v1::Error::Conflict => Conflict,
                             _ => Unsupported,
                         })?;
-                    life.end_borrow(loan).map_err(|_| Unsupported)?;
-                    continue;
+                    live_loans.insert(loan);
+                    loan
                 }
+                Event::Use(owner, loan, kind) => {
+                    life.check_loan_access(owner, loan, kind)
+                        .map_err(|_| Origin)?;
+                    loan
+                }
+                Event::Unwind => unreachable!(),
             };
-            if last.get(&id) == Some(&point) {
-                life.end_borrow(id).map_err(|_| Unsupported)?;
+            if last.get(&loan) == Some(&point) {
+                life.end_borrow(loan).map_err(|_| Unsupported)?;
+                live_loans.remove(&loan);
             }
         }
-        for owner in 1..=count {
-            if !moved.contains(&owner) {
-                life.drop_owner(owner).map_err(|_| Unsupported)?;
-            }
+        for owner in owned.into_iter().rev() {
+            life.drop_owner(owner).map_err(|_| Unsupported)?;
         }
         Ok(())
     }
@@ -177,6 +199,10 @@ fn identifier(id: &str) -> Check<&str> {
             | "routine"
             | "throw"
             | "try"
+            | "catch"
+            | "panic"
+            | "susp"
+            | "sync"
             | "defer"
             | "drop"
             | "_"
@@ -199,45 +225,65 @@ fn integer(input: &mut Input<'_>) -> bool {
         .is_some_and(|t| matches!(t.kind, TokenKind::Number(_) | TokenKind::Mark('-')))
 }
 
-// One explicitly rebindable field per nominal layout. The permission to
-// mutate its referent is separate from permission to rebind the field.
+// Retain declaration order for fieldwise constructors. The right to
+// rebind a field is distinct from writable access through a nominal field.
 fn layouts<'a>(input: &mut Input<'a>) -> Check<Layouts<'a>> {
     let mut layouts = Layouts::new();
     while input.eat("define") {
         input.need("class")?;
-        let class = input.id()?;
-        if identifier(class).is_err() || layouts.contains_key(class) || layouts.len() >= 64 {
+        let class = identifier(input.id()?)?;
+        if layouts.contains_key(class) || layouts.len() >= 64 {
             return Err(Unsupported);
         }
-        for name in ["as", "pub", "let"] {
-            input.need(name)?;
-        }
-        let through = input.eat("mut");
-        let ty = input.id()?;
-        if ty != "int" && !layouts.contains_key(ty) {
-            return Err(Unsupported);
-        }
-        let name = identifier(input.id()?)?;
-        let default = input.eat("=");
-        if default {
-            if ty != "int" {
+        input.need("as")?;
+        let mut fields = Vec::new();
+        let mut names = BTreeSet::new();
+        while input.eat("pub") {
+            let rebind = input.eat("let");
+            if !rebind {
+                input.need("val")?;
+            }
+            let through = input.eat("mut");
+            let ty = input.id()?;
+            if ty != "int" && !layouts.contains_key(ty) {
                 return Err(Unsupported);
             }
-            input.number()?;
-        }
-        input.need(";")?;
-        input.need("end")?;
-        layouts.insert(
-            class,
-            Field {
+            let name = identifier(input.id()?)?;
+            if !names.insert(name) || fields.len() >= 64 {
+                return Err(Unsupported);
+            }
+            let default = input.eat("=");
+            if default {
+                if ty != "int" {
+                    return Err(Unsupported);
+                }
+                input.number()?;
+            }
+            input.need(";")?;
+            fields.push(Field {
                 name,
                 ty,
                 through,
+                rebind,
                 default,
-            },
-        );
+            });
+        }
+        input.need("end")?;
+        if fields.is_empty() {
+            return Err(Unsupported);
+        }
+        layouts.insert(class, fields);
     }
     Ok(layouts)
+}
+
+fn field<'a, 'b>(layouts: &'b Layouts<'a>, ty: &str, name: &str) -> Check<&'b Field<'a>> {
+    layouts
+        .get(ty)
+        .ok_or(Unsupported)?
+        .iter()
+        .find(|field| field.name == name)
+        .ok_or(Unsupported)
 }
 
 fn path<'a>(
@@ -247,39 +293,37 @@ fn path<'a>(
     write: bool,
 ) -> Check<&'a str> {
     while input.eat(".") {
-        let field = layouts.get(ty).ok_or(Unsupported)?;
-        input.need(field.name)?;
-        if write && !field.through && input.0.first().is_some_and(|t| t.mark('.')) {
-            return Err(ReadonlyField);
+        let field = field(layouts, ty, input.id()?)?;
+        if write {
+            let nested = input.0.first().is_some_and(|token| token.mark('.'));
+            if (nested && !field.through) || (!nested && !field.rebind) {
+                return Err(ReadonlyField);
+            }
         }
         ty = field.ty;
     }
     Ok(ty)
 }
 
-fn constructor<'a>(input: &mut Input<'a>, layouts: &Layouts<'a>) -> Check<&'a str> {
+fn constructor<'a>(input: &mut Input<'a>, layouts: &Layouts<'a>, depth: u8) -> Check<&'a str> {
+    if depth >= 48 {
+        return Err(Unsupported);
+    }
     input.need("new")?;
     let ty = input.id()?;
-    let mut next = ty;
-    let mut depth = 0;
-    loop {
-        let field = layouts.get(next).ok_or(Unsupported)?;
-        input.need("(")?;
-        depth += 1;
-        if field.default {
-            break;
+    input.need("(")?;
+    let fields = layouts.get(ty).ok_or(Unsupported)?;
+    for (index, field) in fields.iter().filter(|field| !field.default).enumerate() {
+        if index > 0 {
+            input.need(",")?;
         }
         if field.ty == "int" {
             input.number()?;
-            break;
+        } else if constructor(input, layouts, depth + 1)? != field.ty {
+            return Err(Unsupported);
         }
-        input.need("new")?;
-        input.need(field.ty)?;
-        next = field.ty;
     }
-    for _ in 0..depth {
-        input.need(")")?;
-    }
+    input.need(")")?;
     Ok(ty)
 }
 
@@ -289,31 +333,46 @@ fn scalar<'a>(
     locals: &BTreeMap<&'a str, Local<'a>>,
     functions: &Functions<'a>,
     trace: &mut Trace,
+    depth: u8,
 ) -> Check<()> {
+    if depth >= 48 {
+        return Err(Unsupported);
+    }
     loop {
-        if integer(input) {
+        if input.eat("(") {
+            scalar(input, layouts, locals, functions, trace, depth + 1)?;
+            input.need(")")?;
+        } else if integer(input) {
             input.number()?;
-        } else if let Some(f) = input
+        } else if let Some(function) = input
             .0
             .first()
             .and_then(super::Token::word)
-            .and_then(|n| functions.get(n))
+            .and_then(|name| functions.get(name))
         {
-            if f.output != Output::Scalar {
+            if function.output != Output::Scalar {
                 return Err(Unsupported);
             }
             input.id()?;
-            call(input, locals, f, trace)?;
+            call(
+                input,
+                layouts,
+                locals,
+                functions,
+                function,
+                trace,
+                depth + 1,
+            )?;
         } else {
             let local = locals.get(input.id()?).ok_or(Unsupported)?;
             let ty = match *local {
                 Local::Int => "int",
-                Local::Owned(ty, id) => {
-                    trace.events.push(Event::Inspect(id));
+                Local::Owned(ty, id, _) => {
+                    trace.inspect(id);
                     ty
                 }
                 Local::View(ty, owner, id) => {
-                    trace.events.push(Event::Read(owner, id));
+                    trace.events.push(Event::Use(owner, id, BorrowKind::Shared));
                     ty
                 }
             };
@@ -321,220 +380,402 @@ fn scalar<'a>(
                 return Err(Unsupported);
             }
         }
-        if !input.eat("+") && !input.eat("-") {
+        if !input.eat("+") && !input.eat("-") && !input.eat("*") && !input.eat("/") {
             return Ok(());
         }
+        trace.events.push(Event::Unwind);
     }
 }
 
 fn function<'a>(input: &mut Input<'a>, layouts: &Layouts<'a>) -> Check<Function<'a>> {
     input.need("(")?;
-
     let mut params = Vec::new();
     let mut bindings = BTreeMap::new();
-    loop {
-        let mode = match input.0.first().and_then(super::Token::word) {
-            Some("mut") => {
-                input.id()?;
-                Mode::Write
+    if !input.eat(")") {
+        loop {
+            let marker = input.0.first().and_then(super::Token::word);
+            let mode = match marker {
+                Some("mut") => {
+                    input.id()?;
+                    Mode::Write
+                }
+                Some("take") => {
+                    input.bang("take")?;
+                    Mode::Take
+                }
+                Some("borrow") => {
+                    input.bang("borrow")?;
+                    if input.eat("mut") {
+                        Mode::Write
+                    } else {
+                        Mode::Read
+                    }
+                }
+                _ => Mode::Read,
+            };
+            let ty = input.id()?;
+            let (mode, local) = if ty == "int" && marker != Some("borrow") && mode == Mode::Read {
+                (Mode::Value, Local::Int)
+            } else if layouts.contains_key(ty) {
+                (
+                    mode,
+                    Local::Owned(ty, 0, matches!(mode, Mode::Write | Mode::Take)),
+                )
+            } else {
+                return Err(Unsupported);
+            };
+            let name = identifier(input.id()?)?;
+            if bindings.insert(name, local).is_some() || params.len() >= 64 {
+                return Err(Unsupported);
             }
-            Some("take") => {
-                input.bang("take")?;
-                Mode::Take
+            params.push(Formal { name, ty, mode });
+            if input.eat(")") {
+                break;
             }
-            Some("borrow") => {
-                input.bang("borrow")?;
-                Mode::Read
-            }
-            _ => Mode::Read,
-        };
-        let ty = input.id()?;
-        if !layouts.contains_key(ty) {
-            return Err(Unsupported);
-        }
-        let param = identifier(input.id()?)?;
-        if bindings.insert(param, Local::Owned(ty, 0)).is_some() {
-            return Err(Unsupported);
-        }
-        params.push((ty, mode));
-        if !input.eat(",") {
-            break;
+            input.need(",")?;
         }
     }
-    input.need(")")?;
     annotation(input)?;
     let output = if input.eat("int") {
-        if params.iter().any(|(_, m)| *m == Mode::Write) {
-            return Err(Unsupported);
-        }
-        input.need("{")?;
-        input.need("return")?;
-        scalar(
-            input,
-            layouts,
-            &bindings,
-            &Functions::new(),
-            &mut Trace::default(),
-        )?;
-        input.need(";")?;
         Output::Scalar
-    } else if let [(ty, Mode::Write)] = params.as_slice() {
-        let param = *bindings.keys().next().ok_or(Unsupported)?;
-        input.need("void")?;
-        input.need("{")?;
-        input.need("set")?;
-        input.need(param)?;
-        if path(input, layouts, ty, true)? != "int" || !input.adjacent('<', '-') {
-            return Err(Unsupported);
-        }
-        input.need("<")?;
-        input.need("-")?;
-        scalar(
-            input,
-            layouts,
-            &bindings,
-            &Functions::new(),
-            &mut Trace::default(),
-        )?;
-        input.need(";")?;
-        if input.eat("return") {
-            input.need(";")?;
-        }
+    } else if input.eat("void") {
         Output::Write
-    } else if let [(ty, Mode::Read)] = params.as_slice() {
-        let param = *bindings.keys().next().ok_or(Unsupported)?;
-        if input.eat(ty) {
-            // A read formal does not become an owner because the body
-            // returns it, even if the body spells an explicit transfer.
-            input.need("{")?;
-            input.need("return")?;
-            if input.0.first().and_then(super::Token::word) == Some("take") {
-                input.bang("take")?;
-            }
-            input.need(param)?;
-            input.need(";")?;
-            input.need("}")?;
-            return Err(Conflict);
-        }
-        input.need("Borrow")?;
+    } else if input.eat("Borrow") {
         input.need("<")?;
         let returned = input.id()?;
         if !layouts.contains_key(returned) {
             return Err(Unsupported);
         }
         input.need(">")?;
-        input.need("{")?;
-        input.need("return")?;
-        if input.id()? != param {
-            return Err(Origin);
-        }
-        let field = layouts.get(*ty).ok_or(Unsupported)?;
-        input.need(".")?;
-        input.need(field.name)?;
-        if field.ty != returned {
-            return Err(Unsupported);
-        }
-        input.need(";")?;
-        let read = BorrowedFormal {
-            lifetime: None,
-            mutable: false,
-        };
-        resolve_return_contract(0, &[read], read)
-            .map_err(|_| Origin)?
-            .check_origins(&[Some(0)])
-            .map_err(|_| Origin)?;
-
         Output::View(returned)
     } else {
-        return Err(Unsupported);
+        let ty = input.id()?;
+        if !layouts.contains_key(ty) {
+            return Err(Unsupported);
+        }
+        Output::Owned(ty)
     };
+    input.need("{")?;
+    match output {
+        Output::Scalar | Output::Write => {
+            while input.eat("set") {
+                let name = input.id()?;
+                let param = params
+                    .iter()
+                    .find(|param| param.name == name)
+                    .ok_or(Unsupported)?;
+                if param.mode != Mode::Write && param.mode != Mode::Take {
+                    return Err(Conflict);
+                }
+                if !input.0.first().is_some_and(|token| token.mark('.'))
+                    || path(input, layouts, param.ty, true)? != "int"
+                    || !input.adjacent('<', '-')
+                {
+                    return Err(Unsupported);
+                }
+                input.need("<")?;
+                input.need("-")?;
+                scalar(
+                    input,
+                    layouts,
+                    &bindings,
+                    &Functions::new(),
+                    &mut Trace::default(),
+                    0,
+                )?;
+                input.need(";")?;
+            }
+            if output == Output::Scalar {
+                input.need("return")?;
+                scalar(
+                    input,
+                    layouts,
+                    &bindings,
+                    &Functions::new(),
+                    &mut Trace::default(),
+                    0,
+                )?;
+                input.need(";")?;
+            } else if input.eat("return") {
+                input.need(";")?;
+            }
+        }
+        Output::Owned(ty) => {
+            input.need("return")?;
+            if params.is_empty() {
+                if constructor(input, layouts, 0)? != ty {
+                    return Err(Unsupported);
+                }
+            } else if let [formal] = params.as_slice() {
+                if formal.mode != Mode::Read || formal.ty != ty {
+                    return Err(Unsupported);
+                }
+                if input.0.first().and_then(super::Token::word) == Some("take") {
+                    input.bang("take")?;
+                }
+                input.need(formal.name)?;
+                input.need(";")?;
+                input.need("}")?;
+                return Err(Conflict);
+            } else {
+                return Err(Unsupported);
+            }
+            input.need(";")?;
+        }
+        Output::View(returned) => {
+            let [formal] = params.as_slice() else {
+                return Err(Unsupported);
+            };
+            if formal.mode != Mode::Read {
+                return Err(Unsupported);
+            }
+            input.need("return")?;
+            if input.id()? != formal.name {
+                return Err(Origin);
+            }
+            if !input.0.first().is_some_and(|token| token.mark('.'))
+                || path(input, layouts, formal.ty, false)? != returned
+            {
+                return Err(Unsupported);
+            }
+            input.need(";")?;
+            let read = BorrowedFormal {
+                lifetime: None,
+                mutable: false,
+            };
+            resolve_return_contract(0, &[read], read)
+                .map_err(|_| Origin)?
+                .check_origins(&[Some(0)])
+                .map_err(|_| Origin)?;
+        }
+    }
     input.need("}")?;
     Ok(Function { params, output })
 }
 
-// The last read of a call loan follows evaluation of *all* arguments.
-// A returned alias reuses that loan, so any later read extends its lifetime.
-fn call<'a>(
+// Bind every argument slot before evaluating any ownership operation.
+// Only positional leading arguments and explicit static labels are admitted.
+fn argument_plan<'a>(
     input: &mut Input<'a>,
-    locals: &BTreeMap<&'a str, Local<'a>>,
-    function: &Function<'a>,
-    trace: &mut Trace,
-) -> Check<Option<Local<'a>>> {
+    params: &[Formal<'a>],
+) -> Check<Vec<(usize, &'a [super::Token])>> {
     input.need("(")?;
-    let mut reads = Vec::new();
-    for (index, (expected, mode)) in function.params.iter().enumerate() {
-        if index > 0 {
+    let mut plan = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut named = false;
+    if !input.eat(")") {
+        loop {
+            let slot = if let [label, separator, ..] = input.0 {
+                if let Some(label) = label
+                    .word()
+                    .filter(|_| separator.mark(':') || separator.mark('='))
+                {
+                    named = true;
+                    input.0 = &input.0[2..];
+                    params
+                        .iter()
+                        .position(|formal| formal.name == label)
+                        .ok_or(Unsupported)?
+                } else {
+                    if named {
+                        return Err(Unsupported);
+                    }
+                    plan.len()
+                }
+            } else {
+                return Err(Unsupported);
+            };
+            if slot >= params.len() || !seen.insert(slot) {
+                return Err(Unsupported);
+            }
+            let start = input.0;
+            let mut nesting = 0;
+            let mut index = 0;
+            for token in start {
+                if token.mark('(') {
+                    nesting += 1;
+                    if nesting >= 48 {
+                        return Err(Unsupported);
+                    }
+                } else if token.mark(')') {
+                    if nesting == 0 {
+                        break;
+                    }
+                    nesting -= 1;
+                } else if token.mark(',') && nesting == 0 {
+                    break;
+                }
+                index += 1;
+            }
+            if index == 0 || index == start.len() || nesting != 0 {
+                return Err(Unsupported);
+            }
+            plan.push((slot, &start[..index]));
+            input.0 = &start[index..];
+            if input.eat(")") {
+                break;
+            }
             input.need(",")?;
         }
-        let marker = input.0.first().and_then(super::Token::word);
-        match marker {
-            Some("borrow" | "take") => input.bang(marker.ok_or(Unsupported)?)?,
-            Some("mut") => {
-                input.id()?;
+    }
+    if seen.len() != params.len() {
+        return Err(Unsupported);
+    }
+    Ok(plan)
+}
+
+// The last use of each call loan follows evaluation of all arguments.
+// A returned alias reuses its formal's loan, extending the endpoint to
+// later reads. Fresh known owners are released in reverse evaluation order
+// after their call loans end; transfers do not reacquire a caller owner.
+fn call<'a>(
+    input: &mut Input<'a>,
+    layouts: &Layouts<'a>,
+    locals: &BTreeMap<&'a str, Local<'a>>,
+    functions: &Functions<'a>,
+    function: &Function<'a>,
+    trace: &mut Trace,
+    depth: u8,
+) -> Check<Option<Local<'a>>> {
+    if depth >= 48 {
+        return Err(Unsupported);
+    }
+    let plan = argument_plan(input, &function.params)?;
+    let mut uses = Vec::new();
+    let mut temporaries = Vec::new();
+    let mut transferred = Vec::new();
+    for (slot, tokens) in plan {
+        trace.events.push(Event::Unwind);
+        let formal = &function.params[slot];
+        let mut input = Input(tokens);
+        if formal.mode == Mode::Value {
+            scalar(&mut input, layouts, locals, functions, trace, depth + 1)?;
+            if !input.0.is_empty() {
+                return Err(Unsupported);
             }
-            _ => (),
+            continue;
         }
-        let actual = locals.get(input.id()?).ok_or(Unsupported)?;
-        let (ty, owner) = match *actual {
-            Local::Owned(ty, root) | Local::View(ty, root, _) => (ty, root),
+        let marker = input.0.first().and_then(super::Token::word);
+        let explicit_mut = match marker {
+            Some("borrow" | "take") => {
+                input.bang(marker.ok_or(Unsupported)?)?;
+                marker == Some("borrow") && input.eat("mut")
+            }
+            Some("mut") => return Err(BareMut),
+            _ => false,
+        };
+        let (actual, fresh) = if input.0.first().and_then(super::Token::word) == Some("new") {
+            let ty = constructor(&mut input, layouts, 0)?;
+            (Local::Owned(ty, trace.own(), true), true)
+        } else if let Some(factory) = input
+            .0
+            .first()
+            .and_then(super::Token::word)
+            .and_then(|name| functions.get(name))
+            .filter(|factory| matches!(factory.output, Output::Owned(_)))
+        {
+            let Output::Owned(ty) = factory.output else {
+                unreachable!()
+            };
+            input.id()?;
+            if !factory.params.is_empty() {
+                return Err(Unsupported);
+            }
+            input.need("(")?;
+            input.need(")")?;
+            (Local::Owned(ty, trace.own(), true), true)
+        } else {
+            (*locals.get(input.id()?).ok_or(Unsupported)?, false)
+        };
+        let (ty, owner) = match actual {
+            Local::Owned(ty, root, _) | Local::View(ty, root, _) => (ty, root),
             Local::Int => return Err(Unsupported),
         };
-        if ty != *expected || !input.0.first().is_some_and(|t| t.mark(')') || t.mark(',')) {
+        if fresh && input.0.first().is_some_and(|token| token.mark('.')) {
+            // A fresh whole owner has storage, but a derived owning
+            // projection needs independent provenance and a live interval.
+            let projected = path(&mut input, layouts, ty, false)?;
+            if projected == formal.ty && input.0.is_empty() {
+                return Err(Ambiguous);
+            }
             return Err(Unsupported);
         }
-        if marker == Some("mut") {
-            return Err(BareMut);
+        if ty != formal.ty || !input.0.is_empty() {
+            return Err(Unsupported);
         }
-        match mode {
+        if fresh {
+            if formal.mode != Mode::Read || marker == Some("take") || explicit_mut {
+                return Err(Conflict);
+            }
+            if matches!(function.output, Output::View(_)) {
+                return Err(Escape);
+            }
+            temporaries.push(owner);
+        }
+        match formal.mode {
             Mode::Write => {
                 if marker == Some("take") {
-                    return Err(Unsupported);
+                    return Err(Conflict);
                 }
                 if marker != Some("borrow") {
                     return Err(MissingLoan);
                 }
-                if matches!(actual, Local::View(..)) {
-                    return Err(Conflict);
+                match actual {
+                    Local::View(..) => return Err(Conflict),
+                    Local::Owned(_, _, false) => return Err(ReadonlyField),
+                    _ => {}
                 }
-                trace.loans += 1;
-                trace.events.push(Event::Write(owner, trace.loans));
+                let loan = trace.lend(owner, BorrowKind::Mutable);
+                uses.push((owner, loan, BorrowKind::Mutable));
             }
             Mode::Take => {
                 if marker != Some("take") {
-                    return Err(Unsupported);
+                    return Err(Conflict);
                 }
                 if matches!(actual, Local::View(..)) {
                     return Err(Conflict);
                 }
                 trace.events.push(Event::Move(owner));
+                transferred.push(trace.own());
             }
             Mode::Read => {
-                if marker == Some("take") {
-                    return Err(Unsupported);
+                if marker == Some("take") || explicit_mut {
+                    return Err(Conflict);
                 }
-                let loan = match *actual {
+                let loan = match actual {
                     Local::View(_, _, id) if function.output == Output::Scalar => id,
-                    Local::Owned(..) => trace.lend(owner),
+                    Local::Owned(..) => trace.lend(owner, BorrowKind::Shared),
                     _ => return Err(Unsupported),
                 };
-                reads.push((owner, loan));
+                uses.push((owner, loan, BorrowKind::Shared));
             }
+            Mode::Value => unreachable!(),
         }
     }
-    input.need(")")?;
+    // A failure before delivery retires pending argument owners. After
+    // delivery, transferred owners are the verified callee's obligation.
+    trace.events.push(Event::Unwind);
+    for owner in transferred {
+        trace.events.push(Event::Move(owner));
+    }
+    trace.events.push(Event::Unwind);
     match function.output {
         Output::View(ty) => {
-            let [(owner, id)] = reads.as_slice() else {
+            let [(owner, id, BorrowKind::Shared)] = uses.as_slice() else {
                 return Err(Unsupported);
             };
             Ok(Some(Local::View(ty, *owner, *id)))
         }
         Output::Scalar | Output::Write => {
-            for (owner, id) in reads {
-                trace.events.push(Event::Read(owner, id));
+            for (owner, id, kind) in uses {
+                trace.events.push(Event::Use(owner, id, kind));
+            }
+            for owner in temporaries.into_iter().rev() {
+                trace.events.push(Event::Drop(owner));
             }
             Ok(None)
         }
+        Output::Owned(_) => Err(Unsupported),
     }
 }
 
@@ -561,7 +802,15 @@ pub(super) fn verify(input: &mut Input<'_>) -> Check<()> {
     let mut locals = BTreeMap::new();
     let mut trace = Trace::default();
     while !input.eat("return") {
-        if input.eat("val") || input.eat("let") {
+        let writable = if input.eat("val") {
+            input.eat("mut");
+            Some(true)
+        } else if input.eat("let") {
+            Some(input.eat("mut"))
+        } else {
+            None
+        };
+        if let Some(writable) = writable {
             let first = input.id()?;
             let declared = classes.contains_key(first) || first == "int";
             let name = if declared { input.id()? } else { first };
@@ -575,32 +824,36 @@ pub(super) fn verify(input: &mut Input<'_>) -> Check<()> {
             input.need("=")?;
             let next = input.0.first().and_then(super::Token::word);
             let (value, ty) = if next == Some("new") {
-                let ty = constructor(input, &classes)?;
-
-                (Local::Owned(ty, trace.own()), ty)
+                let ty = constructor(input, &classes, 0)?;
+                trace.events.push(Event::Unwind);
+                (Local::Owned(ty, trace.own(), writable), ty)
             } else if next == Some("borrow") || next == Some("take") {
                 input.bang(next.ok_or(Unsupported)?)?;
-                let Some(&Local::Owned(ty, owner)) = locals.get(input.id()?) else {
+                let Some(&Local::Owned(ty, owner, _)) = locals.get(input.id()?) else {
                     return Err(Unsupported);
                 };
                 if next == Some("take") {
                     trace.events.push(Event::Move(owner));
-                    (Local::Owned(ty, trace.own()), ty)
+                    (Local::Owned(ty, trace.own(), writable), ty)
                 } else {
-                    (Local::View(ty, owner, trace.lend(owner)), ty)
+                    (
+                        Local::View(ty, owner, trace.lend(owner, BorrowKind::Shared)),
+                        ty,
+                    )
                 }
             } else if let Some(f) = next
                 .and_then(|k| functions.get(k))
                 .filter(|f| matches!(f.output, Output::View(_)))
             {
                 input.id()?;
-                let view = call(input, &locals, f, &mut trace)?.ok_or(Unsupported)?;
+                let view = call(input, &classes, &locals, &functions, f, &mut trace, 0)?
+                    .ok_or(Unsupported)?;
                 let Local::View(ty, ..) = view else {
                     return Err(Unsupported);
                 };
                 (view, ty)
             } else {
-                scalar(input, &classes, &locals, &functions, &mut trace)?;
+                scalar(input, &classes, &locals, &functions, &mut trace, 0)?;
                 (Local::Int, "int")
             };
             if declared && (first != ty || matches!(value, Local::View(..))) {
@@ -612,11 +865,11 @@ pub(super) fn verify(input: &mut Input<'_>) -> Check<()> {
             if f.output != Output::Write {
                 return Err(Unsupported);
             }
-            call(input, &locals, f, &mut trace)?;
+            call(input, &classes, &locals, &functions, f, &mut trace, 0)?;
         }
         input.need(";")?;
     }
-    scalar(input, &classes, &locals, &functions, &mut trace)?;
+    scalar(input, &classes, &locals, &functions, &mut trace, 0)?;
     input.need(";")?;
     input.need("}")?;
     if !input.0.is_empty() {
@@ -712,6 +965,174 @@ mod tests {
             verify(&program.replace("return add", "val z = take! p; return add")),
             Err(Consumed)
         );
+    }
+
+    #[test]
+    fn fresh_whole_owner_admission_and_escape() {
+        let program = "
+            define class Ticket as pub let int number = 42; end
+            define class Holder as pub val Ticket ticket; end
+            fnc fresh(): Ticket { return new Ticket(); }
+            fnc container(): Holder { return new Holder(new Ticket()); }
+            fnc read(Ticket t): int { return t.number; }
+            pub fnc main(): int { return read(fresh()); }";
+        for expression in [
+            "fresh()",
+            "new Ticket()",
+            "borrow! fresh()",
+            "borrow! new Ticket()",
+        ] {
+            assert_eq!(
+                verify(&program.replace("read(fresh())", &format!("read({expression})"))),
+                Ok(()),
+                "{expression}"
+            );
+        }
+        assert_eq!(
+            verify(&program.replace("read(fresh())", "read(container().ticket)")),
+            Err(Ambiguous)
+        );
+        assert_eq!(
+            verify(&program.replace(
+                "return read(fresh());",
+                "val t = new Ticket(); return read(take! t);"
+            )),
+            Err(Conflict)
+        );
+        let consumes = program.replace("fnc read(Ticket t)", "fnc read(take! Ticket t)");
+        assert_eq!(verify(&consumes), Err(Conflict));
+        let escape = program
+            .replace(
+                "fnc read(Ticket t): int { return t.number; }",
+                "fnc read(Holder h): Borrow<Ticket> { return h.ticket; }",
+            )
+            .replace(
+                "return read(fresh());",
+                "val v = read(container()); return v.number;",
+            );
+        assert_eq!(verify(&escape), Err(Escape));
+    }
+
+    #[test]
+    fn ordered_named_static_calls_keep_earlier_loans_until_delivery() {
+        let program = "
+            define class Counter as pub let int count=0; end
+            fnc step(mut Counter counter, int digit): int {
+                set counter.count <- counter.count*10+digit;
+                return counter.count;
+            }
+            fnc combine(int first, int second): int { return first*2+second; }
+            fnc inspect(Counter owner, int value): int { return owner.count+value; }
+            fnc change(mut Counter owner, int value): int {
+                set owner.count <- value;
+                return owner.count;
+            }
+            fnc both(mut Counter a, mut Counter b): int { return a.count+b.count; }
+            pub fnc main(): int {
+                val c = new Counter();
+                return combine(second:step(borrow! c,2), first=step(borrow! c,0));
+            }";
+        assert_eq!(verify(program), Ok(()));
+        assert_eq!(
+            verify(&program.replace("val c", "let c")),
+            Err(ReadonlyField)
+        );
+        assert_eq!(verify(&program.replace("val c", "let mut c")), Ok(()));
+        assert_eq!(verify(&program.replace("val c", "val mut c")), Ok(()));
+        let call = "combine(second:step(borrow! c,2), first=step(borrow! c,0))";
+        for (replacement, expected) in [
+            ("inspect(value:step(borrow! c,2),owner:c)", Ok(())),
+            ("inspect(owner:c,value:step(borrow! c,2))", Err(Conflict)),
+            ("change(value:c.count,owner:borrow! c)", Ok(())),
+            ("change(owner:borrow! c,value:c.count)", Err(Conflict)),
+            ("both(b:borrow! c,a:borrow! c)", Err(Conflict)),
+            ("combine(2,second:40)", Ok(())),
+            ("combine(second:2,first:40)", Ok(())),
+            ("combine(first:2,first:40)", Err(Unsupported)),
+            ("combine(second:2,40)", Err(Unsupported)),
+            ("combine(2,first:40)", Err(Unsupported)),
+            ("combine(unknown:2,second:40)", Err(Unsupported)),
+            ("combine(first:2)", Err(Unsupported)),
+        ] {
+            assert_eq!(
+                verify(&program.replace(call, replacement)),
+                expected,
+                "{replacement}"
+            );
+        }
+        let moved = "define class Item as pub val int value; end
+            fnc inspect(Item first,take! Item second):int { return first.value+second.value; }
+            pub fnc main():int { val a=new Item(21); val b=new Item(21); return inspect(second:take! b,first:a); }";
+        assert_eq!(verify(moved), Ok(()));
+        assert_eq!(
+            verify(&moved.replace("take! b,first:a", "take! a,first:a")),
+            Err(Consumed)
+        );
+        assert_eq!(
+            verify(&moved.replace("second:take! b,first:a", "first:a,second:take! a")),
+            Err(Conflict)
+        );
+    }
+
+    #[test]
+    fn constructor_order_and_terminal_unwind_are_checked_without_assuming_catch_edges() {
+        let program = "
+            define class Leaf as pub let int number = 20; end
+            define class Data as pub val int tag; pub let mut Leaf leaf; end
+            fnc read(Data d):int { return d.tag+d.leaf.number; }
+            fnc change(mut Data d):int { set d.leaf.number <- 21; return d.tag; }
+            pub fnc main():int {
+                val data = new Data(22,new Leaf());
+                return read(data);
+            }";
+        assert_eq!(verify(program), Ok(()));
+        assert_eq!(
+            verify(&program.replace("22,new Leaf()", "new Leaf(),22")),
+            Err(Unsupported)
+        );
+        assert_eq!(
+            verify(&program.replace("let mut Leaf", "let Leaf")),
+            Err(ReadonlyField)
+        );
+        assert_eq!(
+            verify(&program.replace("d.leaf.number <- 21", "d.tag <- 21")),
+            Err(ReadonlyField)
+        );
+        assert_eq!(
+            verify(&program.replace(
+                "return read(data);",
+                "try { return read(data); } catch(e) { return 42; }"
+            )),
+            Err(Unsupported)
+        );
+
+        let mut life = super::Lifetimes::new();
+        life.own(1).unwrap();
+        life.own(2).unwrap();
+        life.borrow_implicit(1, 1, super::BorrowKind::Shared)
+            .unwrap();
+        assert!(life
+            .verify_terminal_cleanup([1].into_iter(), [2, 1].into_iter())
+            .is_ok());
+        assert!(life
+            .verify_terminal_cleanup([1].into_iter(), [1, 2].into_iter())
+            .is_err());
+        assert!(life
+            .verify_terminal_cleanup([1].into_iter(), [2].into_iter())
+            .is_err());
+        assert!(life
+            .verify_terminal_cleanup(std::iter::empty(), [2, 1].into_iter())
+            .is_err());
+        assert!(life
+            .verify_terminal_cleanup([1].into_iter(), [2, 2, 1].into_iter())
+            .is_err());
+        // The failure check did not consume the ordinary-path loan or owner.
+        assert!(life
+            .check_loan_access(1, 1, super::BorrowKind::Shared)
+            .is_ok());
+        life.end_borrow(1).unwrap();
+        life.drop_owner(1).unwrap();
+        life.drop_owner(2).unwrap();
     }
 
     #[test]

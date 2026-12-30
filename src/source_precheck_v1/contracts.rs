@@ -19,6 +19,7 @@ pub enum Error {
     Conflict,
     ReadonlyField,
     Consumed,
+    Ambiguous,
 }
 
 impl Error {
@@ -34,6 +35,7 @@ impl Error {
             Self::MissingLoan => "E_BORROW_MUT_REQUIRED",
             Self::Conflict => "E_BORROW",
             Self::Consumed => "E_MOVED",
+            Self::Ambiguous => "E_BORROW_AMBIGUOUS",
             Self::ReadonlyField => "E_MUTABILITY",
         }
     }
@@ -84,13 +86,17 @@ impl<'a> Input<'a> {
         Ok(())
     }
     fn number(&mut self) -> Check<()> {
-        self.eat("-");
-        if matches!(&self.item()?.kind,TokenKind::Number(s) if s.bytes().all(|b| b.is_ascii_digit()))
-        {
-            Ok(())
-        } else {
-            Err(Unsupported)
+        let negative = self.eat("-");
+        if let TokenKind::Number(s) = &self.item()?.kind {
+            if s.bytes().all(|byte| byte.is_ascii_digit()) {
+                let magnitude = s.parse::<u64>().map_err(|_| Unsupported)?;
+                let limit = i64::MAX as u64 + u64::from(negative);
+                if magnitude <= limit {
+                    return Ok(());
+                }
+            }
         }
+        Err(Unsupported)
     }
     fn adjacent(&self, a: char, b: char) -> bool {
         matches!(self.0, [first, second, ..] if first.mark(a) && second.mark(b)
@@ -475,11 +481,14 @@ pub fn verify(source: &str) -> Check<()> {
         input.id()?;
         input.need(";")?;
     }
-    if matches!(input.0, [d, c, _, a, p, l, ..]
-        if d.word() == Some("define") && c.word() == Some("class")
-        && a.word() == Some("as") && p.word() == Some("pub") && l.word() == Some("let"))
-    {
-        return fields::verify(&mut input);
+    // The bounded ordinary-call and quantified selector profiles have
+    // distinct signature grammars. Each parser still consumes the whole source.
+    if let Some(index) = input.0.iter().position(|token| token.word() == Some("fnc")) {
+        let deferred = index > 0 && input.0[index - 1].word() == Some("susp");
+        let quantified = input.0.get(index + 2).is_some_and(|token| token.mark('<'));
+        if !deferred && !quantified {
+            return fields::verify(&mut input);
+        }
     }
     input.need("define")?;
     input.need("class")?;
