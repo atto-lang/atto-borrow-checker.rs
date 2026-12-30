@@ -55,9 +55,9 @@ pub struct Finding {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum TokenKind {
     Word(String),
-    /// String/char literal (inner text, quotes stripped) or a number
-    /// (empty inner text).
+    /// String/char literal with quotes stripped.
     Literal(String),
+    Number(String),
     Mark(char),
 }
 
@@ -241,10 +241,11 @@ fn tokenize(source: &str) -> Option<(Vec<Token>, Vec<Finding>)> {
                         break;
                     }
                 }
+                let end = chars.peek().map_or(source.len(), |(i, _)| *i);
                 tokens.push(Token {
-                    kind: TokenKind::Literal(String::new()),
+                    kind: TokenKind::Number(source[start..end].to_owned()),
                     line,
-                    column,
+                    column: column - (end - start) as u32,
                 });
             }
             '(' | '[' | '{' => {

@@ -73,11 +73,24 @@ impl<'a> Input<'a> {
         Ok(())
     }
     fn number(&mut self) -> Check<()> {
-        if matches!(&self.item()?.kind,TokenKind::Literal(s) if s.is_empty()) {
+        self.eat("-");
+        if matches!(&self.item()?.kind,TokenKind::Number(s) if s.bytes().all(|b| b.is_ascii_digit()))
+        {
             Ok(())
         } else {
             Err(Unsupported)
         }
+    }
+    fn adjacent(&self, a: char, b: char) -> bool {
+        matches!(self.0, [first, second, ..] if first.mark(a) && second.mark(b)
+            && first.line == second.line && first.column + 1 == second.column)
+    }
+    fn arrow(&mut self) -> Check<()> {
+        if !self.adjacent('-', '>') {
+            return Err(Unsupported);
+        }
+        self.0 = &self.0[2..];
+        Ok(())
     }
     fn borrowed(&mut self, class: &str, regions: &BTreeSet<&str>) -> Check<&'a str> {
         self.need("Borrow")?;
@@ -112,7 +125,8 @@ impl<'a> Input<'a> {
                 return Err(Unsupported);
             }
             self.bang(keyword).map_err(|_| Binder)?;
-            if !regions.insert(self.id().map_err(|_| Binder)?) {
+            let region = self.id().map_err(|_| Binder)?;
+            if matches!(region, "lt" | "lifetime" | "static") || !regions.insert(region) {
                 return Err(Binder);
             }
             if self.eat(">") {
@@ -140,8 +154,7 @@ impl<'a> Input<'a> {
             }
             self.need(",")?;
         }
-        self.need("-")?;
-        self.need(">")?;
+        self.arrow()?;
         let result = self.borrowed(class, &regions)?;
         self.need("{")?;
         if self.eat("if") {
@@ -197,11 +210,16 @@ impl<'a> Body<'a> {
             Err(Unsupported)
         }
     }
-    fn atom(&mut self, input: &mut Input<'a>) -> Check<Ty> {
+    fn atom(&mut self, input: &mut Input<'a>, depth: u8) -> Check<Ty> {
+        if input.eat("(") {
+            let ty = self.scalar(input, 0, depth + 1)?;
+            input.need(")")?;
+            return Ok(ty);
+        }
         if input
             .0
             .first()
-            .is_some_and(|t| matches!(t.kind, TokenKind::Literal(_)))
+            .is_some_and(|t| matches!(t.kind, TokenKind::Number(_) | TokenKind::Mark('-')))
         {
             input.number()?;
             return Ok(Ty::Int);
@@ -236,41 +254,37 @@ impl<'a> Body<'a> {
         }
         Ok(Ty::Int)
     }
-    // Only scalar operators. Precedence has no effect on ownership.
     fn expr(&mut self, input: &mut Input<'a>) -> Check<Ty> {
-        let mut ty = self.atom(input)?;
-        let mut logical = false;
-        loop {
-            if let Some(TokenKind::Mark(op @ ('&' | '|'))) = input.0.first().map(|t| &t.kind) {
-                if ty != Ty::Bool {
-                    return Err(Unsupported);
-                }
-                let op = if *op == '&' { "&" } else { "|" };
-                input.need(op)?;
-                input.need(op)?;
-                logical = true;
-                ty = self.atom(input)?;
-            } else {
-                let relation = if input.eat("<") || input.eat(">") {
-                    input.eat("=");
-                    true
-                } else if input.eat("neq") || input.eat("eq") {
-                    true
-                } else if input.eat("+") || input.eat("-") || input.eat("*") || input.eat("/") {
-                    false
-                } else {
-                    break;
-                };
-                if ty != Ty::Int || self.atom(input)? != Ty::Int {
-                    return Err(Unsupported);
-                }
-                if relation {
-                    ty = Ty::Bool;
-                }
-            }
-        }
-        if logical && ty != Ty::Bool {
+        self.scalar(input, 0, 0)
+    }
+    fn scalar(&mut self, input: &mut Input<'a>, minimum: u8, depth: u8) -> Check<Ty> {
+        if depth > 48 {
             return Err(Unsupported);
+        }
+        let mut ty = self.atom(input, depth)?;
+        while let Some(token) = input.0.first() {
+            let (level, width, operand, result) = match &token.kind {
+                TokenKind::Mark('|') if input.adjacent('|', '|') => (1, 2, Ty::Bool, Ty::Bool),
+                TokenKind::Mark('&') if input.adjacent('&', '&') => (2, 2, Ty::Bool, Ty::Bool),
+                TokenKind::Word(op) if op == "eq" || op == "neq" => (3, 1, Ty::Int, Ty::Bool),
+                TokenKind::Mark(op @ ('<' | '>')) => (
+                    4,
+                    if input.adjacent(*op, '=') { 2 } else { 1 },
+                    Ty::Int,
+                    Ty::Bool,
+                ),
+                TokenKind::Mark('+' | '-') => (5, 1, Ty::Int, Ty::Int),
+                TokenKind::Mark('*' | '/') => (6, 1, Ty::Int, Ty::Int),
+                _ => break,
+            };
+            if level < minimum {
+                break;
+            }
+            input.0 = &input.0[width..];
+            if ty != operand || self.scalar(input, level + 1, depth + 1)? != operand {
+                return Err(Unsupported);
+            }
+            ty = result;
         }
         Ok(ty)
     }
@@ -348,10 +362,12 @@ fn main_header(input: &mut Input<'_>, suspending: bool) -> Check<()> {
     if suspending {
         input.need("susp")?;
     }
-    for token in ["fnc", "main", "(", ")", "-", ">", "int", "{"] {
+    for token in ["fnc", "main", "(", ")"] {
         input.need(token)?;
     }
-    Ok(())
+    input.arrow()?;
+    input.need("int")?;
+    input.need("{")
 }
 
 // Early rejection for a stored, non-awaited call with a retained loan.
@@ -363,9 +379,10 @@ fn deferred(input: &mut Input<'_>, class: &str, fields: &BTreeSet<&str>) -> Chec
     input.bang("borrow")?;
     input.need(class)?;
     input.id()?;
-    for token in [")", "-", ">", "int", "{"] {
-        input.need(token)?;
-    }
+    input.need(")")?;
+    input.arrow()?;
+    input.need("int")?;
+    input.need("{")?;
     while !input.eat("}") {
         let token = input.item()?;
         if token.mark('{') || token.word() == Some("fnc") {
@@ -415,6 +432,27 @@ pub fn verify(source: &str) -> Check<()> {
     let (tokens, findings) = tokenize(source).ok_or(Unsupported)?;
     if !findings.is_empty() {
         return Err(Unsupported);
+    }
+    // Comments disappear from the token list. Check the physical byte
+    // after a bang before accepting a gap as a valid separator.
+    let lines: Vec<_> = source.as_bytes().split(|b| *b == b'\n').collect();
+    for pair in tokens.windows(2) {
+        if let [keyword, bang] = pair {
+            if matches!(keyword.word(), Some("lt" | "lifetime" | "take" | "borrow"))
+                && bang.mark('!')
+                && !lines[bang.line as usize - 1]
+                    .get(bang.column as usize)
+                    .is_some_and(u8::is_ascii_whitespace)
+                && !(lines[bang.line as usize - 1].len() == bang.column as usize
+                    && (bang.line as usize) < lines.len())
+            {
+                return Err(if matches!(keyword.word(), Some("lt" | "lifetime")) {
+                    Binder
+                } else {
+                    Unsupported
+                });
+            }
+        }
     }
     let mut input = Input(&tokens);
     if input.eat("use") {
@@ -486,9 +524,11 @@ mod tests {
 
     #[test]
     fn binders_are_scoped_and_contiguous() {
-        for bad in ["lt ! x", "lt!x", "lt/* no */! x", "lt! y"] {
+        for bad in ["lt ! x", "lt!x", "lt!/* gap */x", "lt/* no */! x", "lt! y"] {
             assert_eq!(verify(&SOURCE.replace("lt! x", bad)), Err(Binder));
         }
+        assert_eq!(verify(&SOURCE.replace("lt! x", "lt! /* gap */x")), Ok(()));
+        assert_eq!(verify(&SOURCE.replace("lt! x", "lt!\nx")), Ok(()));
         assert_eq!(verify(&SOURCE.replace("lt=x", "x")), Err(Binder));
         assert_eq!(verify(&SOURCE.replace("lt=x", "lt=unknown")), Err(Binder));
     }
@@ -538,6 +578,29 @@ mod tests {
         );
         assert_eq!(
             verify(&source.replace("borrow!", "take!")),
+            Err(Unsupported)
+        );
+    }
+
+    #[test]
+    fn scalar_syntax_does_not_create_false_evidence() {
+        let valid=SOURCE.replace("Cell(4)","Cell(-4)").replace("return pick(false, p, q).data;",
+            "if p.data neq q.data + 1 && p.data <= 0 do return 2; fi return (pick(false, p, q).data);");
+        assert_eq!(verify(&valid), Ok(()));
+        for invalid in ["4.0", "4suffix", "4_"] {
+            assert_eq!(
+                verify(&SOURCE.replace("Cell(4)", &format!("Cell({invalid})"))),
+                Err(Unsupported)
+            );
+        }
+        for (a, b) in [("&&", "& &"), ("<=", "< ="), ("->", "- >")] {
+            assert_eq!(verify(&valid.replace(a, b)), Err(Unsupported));
+        }
+        assert_eq!(
+            verify(&SOURCE.replace(
+                "pick(false, p, q).data",
+                &format!("{}1{}", "(".repeat(64), ")".repeat(64))
+            )),
             Err(Unsupported)
         );
     }
