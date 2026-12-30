@@ -18,6 +18,8 @@ use atto_borrow_checker::verdict_cache_v1;
 use atto_borrow_checker::wire_v1::{self, parse_json, write_json, Json, MAX_DOCUMENT_BYTES};
 
 const USAGE: &str = "usage:
+  atto-borrow-conform source-contract <source.atto|->
+      Check bounded source-level lifetime relations before MIR comparison.
   atto-borrow-conform graph-cases <graph-cases.json>
       Canonical self-conformance over the L1 corpus.
   atto-borrow-conform graph-results <graph-cases.json> <results.jsonl> [--require-full]
@@ -98,6 +100,37 @@ fn counts_json(counts: &BTreeMap<&'static str, u64>) -> Json {
 
 fn load_corpus(path: &str) -> Result<GraphCorpus, String> {
     return decode_graph_corpus(&parse_doc(path)?).map_err(|e| format!("{path}: {e}"));
+}
+
+fn cmd_source_contract(path: &str) -> Result<bool, String> {
+    use atto_borrow_checker::source_precheck_v1::{contracts, MAX_SOURCE_BYTES};
+    let mut source = String::new();
+    let stream: Box<dyn Read> = if path == "-" {
+        Box::new(std::io::stdin())
+    } else {
+        Box::new(std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?)
+    };
+    stream
+        .take(MAX_SOURCE_BYTES as u64 + 1)
+        .read_to_string(&mut source)
+        .map_err(|e| format!("{path}: {e}"))?;
+    let verdict = contracts::verify(&source);
+    if let Err(contracts::Error::Unsupported) = verdict {
+        return Err(format!("{path}: UNSUPPORTED_SOURCE_PROFILE"));
+    }
+    println!(
+        "{}",
+        write_json(&obj(vec![
+            ("schema", s("atto-borrow-source-contract-v1")),
+            ("sourcePath", s(path)),
+            (
+                "verdict",
+                s(if verdict.is_ok() { "accept" } else { "reject" })
+            ),
+            ("code", opt_s(verdict.err().map(contracts::Error::code))),
+        ]))
+    );
+    Ok(verdict.is_ok())
 }
 
 fn cmd_graph_cases(path: &str) -> Result<bool, String> {
@@ -426,6 +459,7 @@ fn cmd_registry() -> Result<bool, String> {
 fn run(args: &[String]) -> Result<bool, String> {
     let rest: Vec<&str> = args.iter().map(String::as_str).collect();
     return match rest.as_slice() {
+        ["source-contract", path] => cmd_source_contract(path),
         ["graph-cases", corpus] => cmd_graph_cases(corpus),
         ["graph-results", corpus, results] => cmd_graph_results(corpus, results, false),
         ["graph-results", corpus, results, "--require-full"] => {

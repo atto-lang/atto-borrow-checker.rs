@@ -15,6 +15,8 @@
 //! Unused-binding and missing-import findings are warnings; syntax
 //! findings are errors.
 
+pub mod contracts;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum source size admitted by [`check_source`].
