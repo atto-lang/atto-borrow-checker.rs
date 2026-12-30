@@ -1,9 +1,9 @@
 //! Structural obligations for monomorphized typed MIR. This is an opt-in,
-//! bounded, acyclic profile. A type fact alone grants no runtime authority.
+//! bounded profile with explicitly guarded recursion. A type fact alone grants no runtime authority.
 use super::*;
 use std::collections::BTreeMap;
 
-/// Indices reference earlier nodes in the same table. An aggregate includes
+/// Except for OwnedLink, indices reference earlier nodes in the same table. An aggregate includes
 /// every field, enum alternative, closure capture and destructor dependency.
 /// Use WorkerLocal for thread-affine cleanup, including implicit destructors.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +12,10 @@ pub enum Shape {
     Aggregate(Vec<usize>),
     /// Owned, movable state with unsynchronized interior mutation.
     Cell(usize),
+    /// Nullable, uniquely owned indirection. The only permitted back edge.
+    /// The adapter must prove finite acyclic values, movable storage and
+    /// correct deallocation. A raw pointer or reference cannot use this form.
+    OwnedLink(usize),
     /// An owned resource with no cross-heap relocation contract.
     ActorLocal(usize),
     /// Explicitly immutable backing with an independently retained lifetime.
@@ -44,63 +48,82 @@ pub enum Error {
     Transfer(TransferCensusError),
 }
 
-/// One pass over a topologically ordered graph. Repeated subgraphs are
-/// evaluated once, without recursion or expansion of shared paths.
+/// Greatest fixed point over finite values. The empty owned link terminates
+/// recursion. Starting with all candidates, propagate each lost permission
+/// to parents. Each node changes at most four times, even on a cycle.
 pub fn derive(nodes: &[Shape]) -> Result<Vec<Properties>, Error> {
     let mut remaining = MAX_MIR_OPERATIONS
         .checked_sub(nodes.len())
         .ok_or(Error::Budget)?;
-    let mut facts: Vec<Properties> = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        let child = |id: &usize| facts.get(*id).copied().ok_or(Error::InvalidEdge);
-        let scalar = Properties {
-            send: true,
-            sync: true,
-            actor_move: true,
-            actor_read: true,
+    let top = Properties {
+        send: true,
+        sync: true,
+        actor_move: true,
+        actor_read: true,
+    };
+    let mut facts = vec![top; nodes.len()];
+    let mut parents = vec![Vec::new(); nodes.len()];
+    let mut pending = Vec::new();
+    for (i, node) in nodes.iter().enumerate() {
+        let edges: &[usize] = match node {
+            Shape::Aggregate(ids) => {
+                remaining = remaining.checked_sub(ids.len()).ok_or(Error::Budget)?;
+                ids
+            }
+            Shape::OwnedLink(id)
+            | Shape::Cell(id)
+            | Shape::ActorLocal(id)
+            | Shape::RetainedRead(id) => std::slice::from_ref(id),
+            _ => &[],
         };
-        let value = match node {
-            Shape::Scalar => scalar,
-            Shape::Aggregate(edges) => {
-                remaining = remaining.checked_sub(edges.len()).ok_or(Error::Budget)?;
-                let mut result = scalar;
-                for edge in edges {
-                    let f = child(edge)?;
-                    result.send &= f.send;
-                    result.sync &= f.sync;
-                    result.actor_move &= f.actor_move;
-                    result.actor_read &= f.actor_read;
-                }
-                result
+        for &id in edges {
+            if id >= nodes.len() || (id >= i && !matches!(node, Shape::OwnedLink(_))) {
+                return Err(Error::InvalidEdge);
             }
-            Shape::Cell(id) => {
-                let f = child(id)?;
-                Properties {
-                    send: f.send,
-                    actor_move: f.actor_move,
-                    ..Properties::default()
-                }
-            }
-            Shape::ActorLocal(id) => {
-                let f = child(id)?;
-                Properties {
-                    send: f.send,
-                    sync: f.sync,
-                    ..Properties::default()
-                }
-            }
-            Shape::RetainedRead(id) => {
-                let f = child(id)?;
-                let safe = f.send && f.sync && f.actor_read;
-                if safe {
-                    scalar
-                } else {
-                    Properties::default()
-                }
-            }
-            Shape::WorkerLocal | Shape::Borrowed | Shape::Opaque => Properties::default(),
+            parents[id].push(i);
+        }
+        facts[i] = match node {
+            Shape::Scalar | Shape::Aggregate(_) | Shape::RetainedRead(_) => top,
+            Shape::OwnedLink(_) => Properties {
+                actor_read: false,
+                ..top
+            },
+            Shape::Cell(_) => Properties {
+                send: true,
+                actor_move: true,
+                ..Properties::default()
+            },
+            Shape::ActorLocal(_) => Properties {
+                send: true,
+                sync: true,
+                ..Properties::default()
+            },
+            Shape::Borrowed | Shape::WorkerLocal | Shape::Opaque => Properties::default(),
         };
-        facts.push(value);
+        if facts[i] != top {
+            pending.push(i)
+        }
+    }
+    while let Some(child) = pending.pop() {
+        let f = facts[child];
+        for &parent in &parents[child] {
+            let before = facts[parent];
+            let mut next = before;
+            if matches!(nodes[parent], Shape::RetainedRead(_)) {
+                if !(f.send && f.sync && f.actor_read) {
+                    next = Properties::default();
+                }
+            } else {
+                next.send &= f.send;
+                next.sync &= f.sync;
+                next.actor_move &= f.actor_move;
+                next.actor_read &= f.actor_read;
+            }
+            if before != next {
+                facts[parent] = next;
+                pending.push(parent);
+            }
+        }
     }
     Ok(facts)
 }
@@ -207,6 +230,42 @@ pub fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recursive_list_is_movable_but_its_owned_link_cannot_be_shared() {
+        use Shape::*;
+        let f = derive(&[Scalar, OwnedLink(2), Aggregate(vec![0, 1]), RetainedRead(2)]).unwrap();
+        assert!(f[2].send && f[2].sync && f[2].actor_move && !f[2].actor_read);
+        assert_eq!(f[3], Properties::default());
+        assert_eq!(derive(&[OwnedLink(1)]), Err(Error::InvalidEdge));
+        assert_eq!(derive(&[Aggregate(vec![0])]), Err(Error::InvalidEdge));
+    }
+
+    #[test]
+    fn mutually_recursive_types_propagate_confinement_in_both_directions() {
+        use Shape::*;
+        for leaf in [Opaque, Borrowed, WorkerLocal] {
+            let f = derive(&[
+                OwnedLink(4),
+                Aggregate(vec![0]),
+                OwnedLink(1),
+                leaf,
+                Aggregate(vec![2, 3]),
+            ])
+            .unwrap();
+            assert!(f.iter().all(|x| *x == Properties::default()));
+        }
+        let f = derive(&[OwnedLink(3), Scalar, ActorLocal(1), Aggregate(vec![0, 2])]).unwrap();
+        assert!(f[0].send && f[0].sync && !f[0].actor_move);
+    }
+
+    #[test]
+    fn long_recursive_chain_converges_without_stack_recursion() {
+        let mut nodes: Vec<_> = (1..=20000).map(Shape::OwnedLink).collect();
+        nodes.push(Shape::Aggregate(vec![0]));
+        let f = derive(&nodes).unwrap();
+        assert!(f.iter().all(|x| x.send && !x.actor_read));
+    }
+
     struct Evidence(bool);
     impl ShapeResolver for Evidence {
         fn attest_shapes(&mut self, _: &MirFunction, _: &Inventory) -> bool {
