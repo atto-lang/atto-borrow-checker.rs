@@ -1,0 +1,86 @@
+name: Shared ownership programs
+
+# Builds real compilers and compares their borrow verdicts with the shared set
+# (conformance/ownership-programs-v1). A compiler repository can call this for
+# its own commit:
+#
+#   jobs:
+#     ownership:
+#       uses: atto-lang/atto-borrow-checker.rs/.github/workflows/shared-ownership-programs.yml@<commit>
+#       with:
+#         compilers: '["llvm"]'
+#         ref: ${{ github.event.pull_request.head.sha || github.sha }}
+#         checker-ref: <the same commit>
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - conformance/ownership-programs-v1/**
+      - src/**
+      - .github/workflows/shared-ownership-programs.yml
+  workflow_dispatch:
+    inputs:
+      compilers:
+        description: JSON list of compilers
+        default: '["rs", "llvm", "java"]'
+        type: string
+      ref:
+        description: Compiler commit or branch
+        default: main
+        type: string
+  workflow_call:
+    inputs:
+      compilers:
+        required: true
+        type: string
+      ref:
+        required: true
+        type: string
+      checker-ref:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: ${{ matrix.compiler }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: ${{ fromJSON(inputs.compilers || '["rs", "llvm", "java"]') }}
+    steps:
+      - name: Check out the checker and the programs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: atto-lang/atto-borrow-checker.rs
+          ref: ${{ inputs.checker-ref || github.event.pull_request.head.sha || github.sha }}
+          path: checker
+          persist-credentials: false
+      - name: Check out the compiler
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: atto-lang/atto-source.${{ matrix.compiler }}
+          ref: ${{ inputs.ref || 'main' }}
+          path: compiler
+          persist-credentials: false
+      - name: Install LLVM
+        if: matrix.compiler == 'llvm'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends llvm-19-dev cmake
+      - name: Compare verdicts
+        env:
+          COMPILER: ${{ matrix.compiler }}
+          LLVM_CONFIG: llvm-config-19
+        run: |
+          set -euo pipefail
+          # llvm exports a graph for every program it can write.
+          strict=(); if [ "$COMPILER" = llvm ]; then strict=(--require-graphs); fi
+          # The Java compiler targets Java 22; use the newest JDK on the runner.
+          if [ -n "${JAVA_HOME_25_X64:-}" ]; then export JAVA_HOME=$JAVA_HOME_25_X64 PATH=$JAVA_HOME_25_X64/bin:$PATH; fi
+          checker/conformance/ownership-programs-v1/run.sh "$COMPILER" compiler "$RUNNER_TEMP/out" "${strict[@]}"
