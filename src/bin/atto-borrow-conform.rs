@@ -14,6 +14,7 @@ use atto_borrow_checker::conformance_v1::{
 };
 use atto_borrow_checker::conformance_v1::{EngineMode, Verdict};
 use atto_borrow_checker::hybrid_v1::Engine;
+use atto_borrow_checker::ownership_programs_v1::{self, Programs, Rendered};
 use atto_borrow_checker::verdict_cache_v1;
 use atto_borrow_checker::wire_v1::{self, parse_json, write_json, Json, MAX_DOCUMENT_BYTES};
 
@@ -35,6 +36,11 @@ const USAGE: &str = "usage:
       --source-inventory binds the report to independent source and function identities and requires agreement.
       --cache-dir reuses per-function verdicts keyed on canonical MIR content
       and the checker binary hash (incremental; see verdict_cache_v1).
+  atto-borrow-conform render-programs <programs.json> <dialect> <new-dir>
+      Write the shared ownership programs as one compiler spells them.
+  atto-borrow-conform check-programs <programs.json> <dialect> <report.jsonl|-> [--require-graphs]
+      Compare that compiler's report on them with the expected verdicts.
+      --require-graphs also fails a right verdict that no exported graph confirms.
   atto-borrow-conform registry
       Print the canonical code registry as TSV (code, class, families).";
 
@@ -455,6 +461,98 @@ fn cmd_registry() -> Result<bool, String> {
     return Ok(true);
 }
 
+fn load_programs(path: &str) -> Result<Programs, String> {
+    return ownership_programs_v1::decode(&parse_doc(path)?).map_err(|e| format!("{path}: {e}"));
+}
+
+/// The directory must be new, so that a stale program can never be reported on.
+fn cmd_render_programs(path: &str, dialect: &str, dir: &str) -> Result<bool, String> {
+    let programs = load_programs(path)?;
+    let mut sources = Vec::new();
+    let mut gaps = 0u64;
+    for case in &programs.cases {
+        match ownership_programs_v1::render(&programs, dialect, case)
+            .map_err(|e| format!("{path}: {e}"))?
+        {
+            Rendered::Source(source) => sources.push((&case.id, source)),
+            Rendered::Gap(missing) => {
+                gaps += 1;
+                println!(
+                    "{}",
+                    write_json(&obj(vec![("gap", s(&case.id)), ("missing", s(&missing))]))
+                );
+            }
+        }
+    }
+    std::fs::create_dir(dir).map_err(|e| format!("{dir}: {e}"))?;
+    for (id, source) in &sources {
+        let file = std::path::Path::new(dir).join(format!("{id}.atto"));
+        std::fs::write(&file, source).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    println!(
+        "{}",
+        write_json(&obj(vec![(
+            "summary",
+            obj(vec![
+                ("dialect", s(dialect)),
+                ("programs", Json::Int(sources.len() as u64)),
+                ("gaps", Json::Int(gaps)),
+            ]),
+        )]))
+    );
+    return Ok(true);
+}
+
+fn cmd_check_programs(
+    path: &str,
+    dialect: &str,
+    report: &str,
+    require_graphs: bool,
+) -> Result<bool, String> {
+    let programs = load_programs(path)?;
+    let mut records = Vec::new();
+    for (line, value) in parse_lines(report)? {
+        records.push(decode_backend_record(&value).map_err(|e| format!("{report}:{line}: {e}"))?);
+    }
+    let findings = ownership_programs_v1::judge(&programs, dialect, &records, EngineMode::Hybrid)
+        .map_err(|e| format!("{report}: {e}"))?;
+    let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
+    let mut failures = 0u64;
+    for finding in &findings {
+        let fails = finding.outcome.fails(require_graphs);
+        failures += u64::from(fails);
+        *counts.entry(finding.outcome.name()).or_default() += 1;
+        println!(
+            "{}",
+            write_json(&obj(vec![
+                ("case", s(&finding.case)),
+                ("outcome", s(finding.outcome.name())),
+                ("detail", s(&finding.detail)),
+                ("fails", Json::Bool(fails)),
+            ]))
+        );
+    }
+    println!(
+        "{}",
+        write_json(&obj(vec![(
+            "summary",
+            obj(vec![
+                ("level", s("shared-ownership-programs")),
+                ("dialect", s(dialect)),
+                (
+                    "compilerGitSha",
+                    opt_s(records.first().map(|r| r.compiler_git_sha.as_str()))
+                ),
+                ("cases", Json::Int(findings.len() as u64)),
+                ("failures", Json::Int(failures)),
+                ("requireGraphs", Json::Bool(require_graphs)),
+                ("counts", counts_json(&counts)),
+            ]),
+        )]))
+    );
+    return Ok(failures == 0);
+}
+
 fn run(args: &[String]) -> Result<bool, String> {
     let rest: Vec<&str> = args.iter().map(String::as_str).collect();
     return match rest.as_slice() {
@@ -528,6 +626,13 @@ fn run(args: &[String]) -> Result<bool, String> {
                 source_inventory_path,
                 cache_dir,
             )
+        }
+        ["render-programs", programs, dialect, dir] => cmd_render_programs(programs, dialect, dir),
+        ["check-programs", programs, dialect, report] => {
+            cmd_check_programs(programs, dialect, report, false)
+        }
+        ["check-programs", programs, dialect, report, "--require-graphs"] => {
+            cmd_check_programs(programs, dialect, report, true)
         }
         ["registry"] => cmd_registry(),
         _ => Err(USAGE.to_string()),

@@ -1,0 +1,571 @@
+{
+  "schema": "atto-ownership-programs-v1",
+  "prelude": [
+    "define class C as",
+    "  pub let int x = 1;",
+    "  pub let int y = 2;",
+    "end"
+  ],
+  "dialects": {
+    "spec": {
+      "status": "atto-spec call syntax: read loans are implicit, borrow! lends for writing, take! moves. For the source rules, not for a compiler that has not adopted it yet.",
+      "spell": {
+        "lend": "$1",
+        "lend_mut": "borrow! $1",
+        "take": "take! $1",
+        "loan": null,
+        "loan_mut": null
+      },
+      "helpers": {
+        "look": "fnc look(C c): int { return c.x; }",
+        "both": "fnc both(C a, C b): int { return a.x + b.y; }",
+        "bump": "fnc bump(mut C c): int { c.x = c.x + 1; return c.x; }",
+        "mixed": "fnc mixed(mut C a, C b): int { a.x = b.y; return a.x; }",
+        "mixed_rev": "fnc mixed_rev(C a, mut C b): int { b.x = a.y; return b.x; }",
+        "two": "fnc two(mut C a, mut C b): int { a.x = b.y; return a.x; }",
+        "eat": "fnc eat(rebind C c): int { return c.x; }",
+        "eat_and_look": "fnc eat_and_look(rebind C a, C b): int { return a.x + b.y; }"
+      }
+    },
+    "llvm": {
+      "status": "atto-source.llvm main, 2026-12-31",
+      "spell": {
+        "lend": "rt borrow $1",
+        "lend_mut": "rt mut borrow $1",
+        "take": "rt take $1",
+        "loan": null,
+        "loan_mut": null
+      },
+      "helpers": {
+        "look": "fnc look(borrow C c): int { return c.x; }",
+        "both": "fnc both(borrow C a, borrow C b): int { return a.x + b.y; }",
+        "bump": "fnc bump(borrow mut C c): int { c.x = c.x + 1; return c.x; }",
+        "mixed": "fnc mixed(borrow mut C a, borrow C b): int { a.x = b.y; return a.x; }",
+        "mixed_rev": "fnc mixed_rev(borrow C a, borrow mut C b): int { b.x = a.y; return b.x; }",
+        "two": "fnc two(borrow mut C a, borrow mut C b): int { a.x = b.y; return a.x; }",
+        "eat": null,
+        "eat_and_look": null
+      },
+      "known": {
+        "ok-move-in-returning-branch": "a class owner cannot be declared inside a branch or a loop yet",
+        "ok-move-in-both-branches": "a class owner cannot be declared inside a branch or a loop yet",
+        "ok-owner-per-iteration": "a class owner cannot be declared inside a branch or a loop yet",
+        "reject-move-in-one-branch": "a class owner cannot be declared inside a branch or a loop yet",
+        "reject-move-in-both-branches": "a class owner cannot be declared inside a branch or a loop yet",
+        "reject-move-in-loop": "a class owner cannot be declared inside a branch or a loop yet",
+        "reject-move-then-continue": "a class owner cannot be declared inside a branch or a loop yet"
+      }
+    },
+    "rs": {
+      "status": "atto-source.rs main, 2026-12-31",
+      "spell": {
+        "lend": "borrow! $1",
+        "lend_mut": null,
+        "take": "take! $1",
+        "loan": "val $1 = borrow! $2;",
+        "loan_mut": "val $1 = borrow! mut $2;"
+      },
+      "helpers": {
+        "look": null,
+        "both": null,
+        "bump": null,
+        "mixed": null,
+        "mixed_rev": null,
+        "two": null,
+        "eat": "fnc eat(C c): int { return c.x; }",
+        "eat_and_look": null
+      }
+    },
+    "java": {
+      "status": "atto-source.java main, 2026-12-31",
+      "spell": {
+        "lend": "borrow! $1",
+        "lend_mut": "borrow! mut $1",
+        "take": "take! $1",
+        "loan": "val $1 = borrow! $2;",
+        "loan_mut": "val $1 = borrow! mut $2;"
+      },
+      "helpers": {
+        "look": "fnc look(C c): int { return c.x; }",
+        "both": "fnc both(C a, C b): int { return a.x + b.y; }",
+        "bump": "fnc bump(mut C c): int { c.x = c.x + 1; return c.x; }",
+        "mixed": "fnc mixed(mut C a, C b): int { a.x = b.y; return a.x; }",
+        "mixed_rev": "fnc mixed_rev(C a, mut C b): int { b.x = a.y; return b.x; }",
+        "two": "fnc two(mut C a, mut C b): int { a.x = b.y; return a.x; }",
+        "eat": "fnc eat(take! C c): int { return c.x; }",
+        "eat_and_look": "fnc eat_and_look(take! C a, C b): int { return a.x + b.y; }"
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "ok-shared-twice",
+      "title": "One owner lent for reading to both arguments of a call",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "return both(<<lend c>>, <<lend c>>);"
+      ]
+    },
+    {
+      "id": "ok-sequential-exclusive",
+      "title": "Write loans that end with their calls do not overlap",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int a = bump(<<lend_mut c>>);",
+        "let int b = bump(<<lend_mut c>>);",
+        "return a + b + c.x;"
+      ]
+    },
+    {
+      "id": "ok-write-then-read-loan",
+      "title": "A read loan after a write loan has ended",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int a = bump(<<lend_mut c>>);",
+        "return a + look(<<lend c>>);"
+      ]
+    },
+    {
+      "id": "ok-two-owners",
+      "title": "A write loan and a read loan of different owners",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let mut C d = new C();",
+        "return mixed(<<lend_mut c>>, <<lend d>>);"
+      ]
+    },
+    {
+      "id": "ok-two-exclusive-owners",
+      "title": "Two write loans of different owners",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let mut C d = new C();",
+        "return two(<<lend_mut c>>, <<lend_mut d>>);"
+      ]
+    },
+    {
+      "id": "ok-move",
+      "title": "The new owner is used after a move",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let mut C d = <<take c>>;",
+        "return d.x;"
+      ]
+    },
+    {
+      "id": "ok-move-chain",
+      "title": "Ownership passes through two bindings",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let mut C d = <<take c>>;",
+        "let mut C e = <<take d>>;",
+        "return look(<<lend e>>);"
+      ]
+    },
+    {
+      "id": "ok-move-other-owner",
+      "title": "Moving one owner leaves another usable",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let mut C e = new C();",
+        "let mut C d = <<take c>>;",
+        "return d.x + e.x;"
+      ]
+    },
+    {
+      "id": "ok-loan-then-move",
+      "title": "A loan that ended with its call does not block a move",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int k = look(<<lend c>>);",
+        "let mut C d = <<take c>>;",
+        "return k + d.x;"
+      ]
+    },
+    {
+      "id": "ok-write-field",
+      "title": "The owner is written and read with no loan alive",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "c.x = 5;",
+        "return c.x;"
+      ]
+    },
+    {
+      "id": "ok-loan-in-branches",
+      "title": "A loan in each branch, then the owner is read",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "if c.x > 0 then k = look(<<lend c>>); else k = look(<<lend c>>) + 1; fi",
+        "return k + c.x;"
+      ]
+    },
+    {
+      "id": "ok-loan-in-loop",
+      "title": "A read loan made again on every iteration",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "while k < 3 { k = k + look(<<lend c>>); }",
+        "return k + c.x;"
+      ]
+    },
+    {
+      "id": "ok-exclusive-loan-in-loop",
+      "title": "A write loan made again on every iteration",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "while k < 3 { k = k + 1; bump(<<lend_mut c>>); }",
+        "return c.x;"
+      ]
+    },
+    {
+      "id": "ok-move-in-returning-branch",
+      "title": "The branch that moves the owner returns, so the read after it is safe",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "if c.x > 5 then let mut C d = <<take c>>; return d.x; fi",
+        "return c.x;"
+      ]
+    },
+    {
+      "id": "ok-move-in-both-branches",
+      "title": "Both branches move the owner and nothing uses it later",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "if c.x > 0 then let mut C d = <<take c>>; k = d.x; else let mut C e = <<take c>>; k = e.y; fi",
+        "return k;"
+      ]
+    },
+    {
+      "id": "ok-owner-per-iteration",
+      "title": "Each iteration makes and moves its own owner",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let int k = 0;",
+        "while k < 3 { let mut C c = new C(); let mut C d = <<take c>>; k = k + d.x; }",
+        "return k;"
+      ]
+    },
+    {
+      "id": "ok-consumed-by-call",
+      "title": "A call takes ownership and the caller stops using the value",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "return eat(<<take c>>);"
+      ]
+    },
+    {
+      "id": "ok-named-read-loan",
+      "title": "The owner may be read while a read loan is alive",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "<<loan v c>>",
+        "return v.x + c.x;"
+      ]
+    },
+    {
+      "id": "ok-two-named-read-loans",
+      "title": "Two read loans of one owner overlap",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "<<loan v c>>",
+        "<<loan w c>>",
+        "return v.x + w.y;"
+      ]
+    },
+    {
+      "id": "ok-named-write-loan",
+      "title": "The holder of the only write loan writes and reads through it",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "<<loan_mut w c>>",
+        "w.x = 4;",
+        "return w.x;"
+      ]
+    },
+    {
+      "id": "reject-read-after-move",
+      "title": "A field is read after the move",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let mut C d = <<take c>>;",
+        "return c.x + d.x;"
+      ]
+    },
+    {
+      "id": "reject-write-after-move",
+      "title": "A field is written after the move",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let mut C d = <<take c>>;",
+        "c.x = 3;",
+        "return d.x;"
+      ]
+    },
+    {
+      "id": "reject-double-move",
+      "title": "The same owner is moved twice",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let mut C d = <<take c>>;",
+        "let mut C e = <<take c>>;",
+        "return d.x + e.x;"
+      ]
+    },
+    {
+      "id": "reject-loan-after-move",
+      "title": "A moved owner is lent",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let mut C d = <<take c>>;",
+        "return look(<<lend c>>) + d.x;"
+      ]
+    },
+    {
+      "id": "reject-branch-use-after-move",
+      "title": "A branch reads an owner that was moved before it",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let mut C d = <<take c>>;",
+        "let int k = 0;",
+        "if d.x > 0 then k = c.x; fi",
+        "return k;"
+      ]
+    },
+    {
+      "id": "reject-loop-use-after-move",
+      "title": "A loop lends an owner that was moved before it",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let mut C d = <<take c>>;",
+        "let int k = 0;",
+        "while k < 3 { k = k + look(<<lend c>>); }",
+        "return d.x;"
+      ]
+    },
+    {
+      "id": "reject-move-in-one-branch",
+      "title": "One path moves the owner, then both paths read it",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "if k > 0 then let mut C d = <<take c>>; k = d.x; fi",
+        "return k + c.x;"
+      ]
+    },
+    {
+      "id": "reject-move-in-both-branches",
+      "title": "Both paths move the owner, then it is read",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "if k > 0 then let mut C d = <<take c>>; k = d.x; else let mut C e = <<take c>>; k = e.x; fi",
+        "return k + c.x;"
+      ]
+    },
+    {
+      "id": "reject-move-in-loop",
+      "title": "The second iteration moves an owner the first one already moved",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "while k < 3 { let mut C d = <<take c>>; k = k + d.x; }",
+        "return k;"
+      ]
+    },
+    {
+      "id": "reject-move-then-continue",
+      "title": "`continue` returns to a loop body that uses the moved owner",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "while k < 3 { k = k + c.x; if k > 1 then let mut C d = <<take c>>; k = k + d.x; continue; fi k = k + 1; }",
+        "return k;"
+      ]
+    },
+    {
+      "id": "reject-use-after-consuming-call",
+      "title": "The caller reads a value it gave to a call",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = eat(<<take c>>);",
+        "return k + c.x;"
+      ]
+    },
+    {
+      "id": "reject-consumed-twice",
+      "title": "Two calls take the same owner",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = eat(<<take c>>);",
+        "return k + eat(<<take c>>);"
+      ]
+    },
+    {
+      "id": "reject-consume-then-lend",
+      "title": "One call takes the owner and a later argument lends it",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "return eat_and_look(<<take c>>, <<lend c>>);"
+      ]
+    },
+    {
+      "id": "reject-exclusive-twice",
+      "title": "One call gets two write loans of one owner",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut C c = new C();",
+        "return two(<<lend_mut c>>, <<lend_mut c>>);"
+      ]
+    },
+    {
+      "id": "reject-exclusive-then-shared",
+      "title": "A read loan is made while the write loan of an earlier argument is alive",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut C c = new C();",
+        "return mixed(<<lend_mut c>>, <<lend c>>);"
+      ]
+    },
+    {
+      "id": "reject-shared-then-exclusive",
+      "title": "A write loan is made while the read loan of an earlier argument is alive",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut C c = new C();",
+        "return mixed_rev(<<lend c>>, <<lend_mut c>>);"
+      ]
+    },
+    {
+      "id": "reject-owner-read-under-write-loan",
+      "title": "The owner is read while a write loan is alive",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut C c = new C();",
+        "<<loan_mut w c>>",
+        "return c.x + w.x;"
+      ]
+    },
+    {
+      "id": "reject-owner-write-under-read-loan",
+      "title": "The owner is written while a read loan is alive",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut C c = new C();",
+        "<<loan v c>>",
+        "c.x = 9;",
+        "return v.x;"
+      ]
+    },
+    {
+      "id": "reject-move-under-loan",
+      "title": "The owner is moved while a read loan is alive",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut C c = new C();",
+        "<<loan v c>>",
+        "let mut C d = <<take c>>;",
+        "return v.x + d.x;"
+      ]
+    },
+    {
+      "id": "reject-write-loan-under-read-loan",
+      "title": "A write loan is made while a read loan is alive",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut C c = new C();",
+        "<<loan v c>>",
+        "<<loan_mut w c>>",
+        "return v.x + w.x;"
+      ]
+    },
+    {
+      "id": "reject-two-named-write-loans",
+      "title": "Two write loans of one owner overlap",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut C c = new C();",
+        "<<loan_mut v c>>",
+        "<<loan_mut w c>>",
+        "return v.x + w.x;"
+      ]
+    }
+  ]
+}

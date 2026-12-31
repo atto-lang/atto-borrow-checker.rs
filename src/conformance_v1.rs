@@ -114,7 +114,10 @@ pub const REGISTRY: &[CodeInfo] = &[
     semantic("E_DEEP_COPY_PROOF_REQUIRED", &["E_COPY_GRAPH_UNPROVEN"]),
     // Loans.
     semantic("E_BORROW_CONFLICT", &["E_BORROW", "E_SHARE_ALIAS"]),
-    semantic("E_MUT_LOAN_REQUIRED", &["E_BORROW", "E_MUTABILITY"]),
+    semantic(
+        "E_MUT_LOAN_REQUIRED",
+        &["E_BORROW", "E_BORROW_MUT_REQUIRED", "E_MUTABILITY"],
+    ),
     semantic("E_LOAN_ESCAPE", &["E_BORROW", "E_LIFETIME"]),
     // CopyThrough (ownership-bang verifier): a copy through a loan needs a
     // detached-value proof, else it duplicates a borrowed capability.
