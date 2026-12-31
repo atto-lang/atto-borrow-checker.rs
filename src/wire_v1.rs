@@ -14,7 +14,7 @@
 //!
 //! No external dependencies: the crate stays dependency-free.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::mir_v1::{Effect, Instruction, MirBlock, MirFunction, Producer};
 use crate::{Block, BorrowKind, Op, Program, Traits};
@@ -185,11 +185,15 @@ impl Parser<'_> {
                 }
                 0x00..=0x1f => return Err(self.err("raw control character in string")),
                 _ => {
-                    // Copy one UTF-8 scalar; input is &str so boundaries are valid.
-                    let rest = std::str::from_utf8(&self.bytes[self.pos..]).expect("valid utf-8");
-                    let ch = rest.chars().next().expect("non-empty");
-                    out.push(ch);
-                    self.pos += ch.len_utf8();
+                    // Copy up to the next byte with a meaning of its own. Those are
+                    // all ASCII and the input is &str, so the run is valid UTF-8.
+                    let rest = &self.bytes[self.pos..];
+                    let end = rest
+                        .iter()
+                        .position(|b| matches!(b, b'"' | b'\\' | 0x00..=0x1f))
+                        .unwrap_or(rest.len());
+                    out.push_str(std::str::from_utf8(&rest[..end]).expect("valid utf-8"));
+                    self.pos += end;
                 }
             }
         }
@@ -245,6 +249,8 @@ impl Parser<'_> {
     fn object(&mut self, depth: usize) -> Result<Json, WireError> {
         self.pos += 1;
         let mut fields: Vec<(String, Json)> = Vec::new();
+        // Known formats have few keys; index them only when there are many.
+        let mut index: BTreeSet<String> = BTreeSet::new();
         self.skip_ws();
         if self.eat(b"}") {
             return Ok(Json::Obj(fields));
@@ -255,7 +261,15 @@ impl Parser<'_> {
                 return Err(self.err("expected object key"));
             }
             let key = self.string()?;
-            if fields.iter().any(|(existing, _)| *existing == key) {
+            if fields.len() == 32 {
+                index = fields.iter().map(|(key, _)| key.clone()).collect();
+            }
+            let duplicate = if fields.len() < 32 {
+                fields.iter().any(|(existing, _)| *existing == key)
+            } else {
+                !index.insert(key.clone())
+            };
+            if duplicate {
                 return Err(self.err("duplicate object key"));
             }
             self.skip_ws();
