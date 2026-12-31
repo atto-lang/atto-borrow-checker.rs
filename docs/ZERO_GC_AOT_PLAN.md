@@ -71,13 +71,15 @@ The rs exporter (`attoc --borrow-report`) was run over all
 
 ## Backend roadmap
 
+Every backend computes its drop plan in its own passes. `drop_plan_v1` is the reference that conformance runs compare it with; it is never linked into a compiler or used for code generation. "Plan" in this table means the backend's own.
+
 These are the target behaviours. Each line is a separate, executed
 deliverable before any backend is called zero-GC.
 
 | Backend | AOT path | How the plan becomes zero-GC code | First step |
 |---|---|---|---|
 | **rs / Wasm** (atto-source.rs) | native or wasm32 compiler emitting Wasm guests | linear-memory allocator; emit `free` at plan drops, flag bytes in the frame | emit drops from the plan for exported functions; assert no guest allocation survives exit in tests |
-| **Cranelift** | Rust frontend to CLIF | same plan, native frees | link this crate; consume `drop_plan_v1` in-process |
+| **Cranelift** | Rust frontend to CLIF | same plan, native frees | compute the drop plan in its own passes; compare it with `drop_plan_v1` in conformance runs |
 | **LLVM** | native | `OwnershipCfg` + plan, giving `free` / arena-release calls; spec ch.04 already targets zero tracing GC on admitted paths | L3 export from the LLVM lowering; compare its `OwnershipDropPlan.hpp` with this plan (L1 adapter exists) |
 | **.NET** | NativeAOT | arena / `NativeMemory` for plan-owned objects; managed GC only for values with no plan | L3 exporter; route `STATIC` functions to arena allocation |
 | **Java** | GraalVM Native Image | off-heap arenas (per-actor 32-bit arenas exist) for plan-owned values; per spec ch.04, managed wrappers may remain | registry codes are done (java #1745); next the L3 exporter, then arena placement for `STATIC` functions |

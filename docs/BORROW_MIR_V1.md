@@ -20,7 +20,7 @@ source -> name/type/effect resolution -> typed HIR / typed MIR
             strict/differential CI ----------+-----+-- canonical Rust MIR checker
 ```
 
-**Normal build:** Java, C#, C++ and target-native compilers collect ownership and type effects while constructing their typed IR, then run a native CFG analysis before emitting any guest artifact. Do not spawn a Rust process on every statement or function. The Rust checker runs as an independently implemented differential oracle in CI and strict/debug builds until a validated in-process equivalent is appropriate.
+**Normal build:** Java, C#, C++ and target-native compilers collect ownership and type effects while constructing their typed IR, then run a native CFG analysis before emitting any guest artifact. Do not spawn a Rust process on every statement or function. The Rust checker runs on its own as an independent reference, in conformance runs and debugging. It is never part of a compiler build.
 
 **Strict mode:** pin the exact compiler source Git SHA, input source SHA-256, generated typed MIR inventory, emitted instruction inventory, and semantic-contract version. Recompute hashes from trusted source bytes. Reject any missing, ambiguous, forged, skipped, stale or unexecuted evidence. A matching claimed 40/64-character digest is NOT cryptographic provenance.
 
