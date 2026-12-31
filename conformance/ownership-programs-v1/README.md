@@ -19,17 +19,17 @@ call syntax of atto-spec. It checks this repository's source rules.
 ## Run it
 
 ```sh
-B=target/release/atto-borrow-conform
-P=conformance/ownership-programs-v1/programs.json
-$B render-programs $P llvm out/llvm            # writes one .atto file per case
-atto-llvm-borrow-report --emit-borrow-report out/llvm/*.atto \
-  --out llvm.jsonl --compiler-git-sha "$SHA"
-$B check-programs $P llvm llvm.jsonl
+conformance/ownership-programs-v1/run.sh llvm ../atto-source.llvm out-llvm --require-graphs
 ```
 
-- **rs:** `attoc --check FILE --borrow-report OUT --compiler-git-sha SHA`, once
-  per file; join the outputs.
-- **java:** `BorrowReportCli --emit-borrow-report FILES --out OUT --compiler-git-sha SHA`.
+The script builds the compiler's report tool (or uses `TOOL=<path>`), writes the
+programs, and compares the verdicts. It takes `rs`, `llvm` or `java`. Status 0 means
+as expected, 1 means a compiler disagrees, and 2 means the run did not happen.
+The workflow `shared-ownership-programs.yml` runs it for all three, and a compiler
+repository can call that workflow for its own commits.
+
+To run the steps by hand, use `atto-borrow-conform render-programs` and
+`check-programs`.
 
 ## Outcomes
 
@@ -52,9 +52,9 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
-| java | 25 | 16 | 0 | 0 |
+| java | 26 | 15 | 0 | 0 |
 | llvm | 22 | 0 | 12 | 7 |
-| rs | 18 | 7 | 16 | 0 |
+| rs | 23 | 2 | 16 | 0 |
 
 No compiler gave a wrong verdict on a case it can compile. The LLVM failures
 share one cause: a class owner cannot be declared inside a branch or a loop yet.
