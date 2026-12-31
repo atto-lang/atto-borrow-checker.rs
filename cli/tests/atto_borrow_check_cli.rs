@@ -138,7 +138,7 @@ fn verify_mir_rejects_malformed_document_with_exit_two() {
 fn verify_mir_accepts_conformant_fixture() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/accept-mir.json"
+        "/../tests/fixtures/accept-mir.json"
     );
     let output = run(&["verify-mir", fixture]);
     assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
@@ -149,7 +149,7 @@ fn verify_mir_accepts_conformant_fixture() {
 fn verify_mir_rejects_loan_escape_with_exit_one() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/reject-mir.json"
+        "/../tests/fixtures/reject-mir.json"
     );
     let output = run(&["verify-mir", fixture]);
     assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));

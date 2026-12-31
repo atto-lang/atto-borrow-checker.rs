@@ -1,0 +1,28 @@
+[package]
+name = "atto-borrow-check"
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Reference borrow checker for AttoLang as a command-line tool, with run history and a local dashboard"
+publish = false
+# The binary uses std::fs::File::lock.
+rust-version = "1.89"
+
+[[bin]]
+name = "atto-borrow-check"
+path = "src/main.rs"
+
+[features]
+default = ["sqlite"]
+# `--db`. Without it the JSON Lines log still works and `--db` is refused.
+sqlite = ["dep:rusqlite"]
+
+[dependencies]
+atto-borrow-checker = { path = ".." }
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }
+
+[dev-dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+[lints.clippy]
+needless_return = "allow"

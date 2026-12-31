@@ -1,5 +1,6 @@
-//! Runs all four command-line programs as a build or CI job would, and checks that they agree:
-//! across output formats, with the case files in `conformance/`, and with and without a cache.
+//! Runs the library's three command-line programs as a build or CI job would, and checks that they
+//! agree with the case files in `conformance/`, and with and without a cache.
+//! `cli/tests/formats.rs` does the same for `atto-borrow-check`.
 //! Damaged input must be refused with a plain error, never accepted and never a crash.
 
 use atto_borrow_checker::wire_v1::{parse_json, Json};
@@ -7,7 +8,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const CHECK: &str = env!("CARGO_BIN_EXE_atto-borrow-check");
 const CONFORM: &str = env!("CARGO_BIN_EXE_atto-borrow-conform");
 const LOAN_CFG: &str = env!("CARGO_BIN_EXE_atto-cfg-ssa-check");
 const ACTOR_STATE: &str = env!("CARGO_BIN_EXE_verify_actor_state_mir");
@@ -69,173 +69,10 @@ fn get<'a>(value: &'a Json, key: &str) -> &'a Json {
     }
 }
 
-fn list(value: &Json) -> &[Json] {
-    match value {
-        Json::Arr(items) => items,
-        other => panic!("not an array: {other:?}"),
-    }
-}
-
 fn string(value: &Json) -> &str {
     match value {
         Json::Str(text) => text,
         other => panic!("not a string: {other:?}"),
-    }
-}
-
-fn number(value: &Json) -> u64 {
-    match value {
-        Json::Int(number) => *number,
-        other => panic!("not a number: {other:?}"),
-    }
-}
-
-/// What a finding says, whatever format it was printed in.
-type Finding = (String, u64, u64, String, String);
-
-fn text_findings(text: &str) -> Vec<Finding> {
-    text.lines()
-        .filter(|line| {
-            line.contains("]") && (line.contains(": warning[") || line.contains(": error["))
-        })
-        .map(|line| {
-            let (place, rest) = line
-                .split_once(if line.contains(": error[") {
-                    ": error["
-                } else {
-                    ": warning["
-                })
-                .unwrap();
-            let (code, message) = rest.split_once("] ").unwrap();
-            let mut parts = place.rsplitn(3, ':');
-            let column = parts.next().unwrap().parse().unwrap();
-            let row = parts.next().unwrap().parse().unwrap();
-            (
-                parts.next().unwrap().to_owned(),
-                row,
-                column,
-                code.to_owned(),
-                message.to_owned(),
-            )
-        })
-        .collect()
-}
-
-fn sarif_findings(text: &str) -> Vec<Finding> {
-    let document = parse_json(text).unwrap();
-    let run = &list(get(&document, "runs"))[0];
-    let rules: Vec<&str> = list(get(get(get(run, "tool"), "driver"), "rules"))
-        .iter()
-        .map(|rule| string(get(rule, "id")))
-        .collect();
-    list(get(run, "results"))
-        .iter()
-        .map(|result| {
-            let rule = string(get(result, "ruleId"));
-            assert!(rules.contains(&rule), "{rule} is used but not described");
-            let place = get(&list(get(result, "locations"))[0], "physicalLocation");
-            (
-                string(get(get(place, "artifactLocation"), "uri")).to_owned(),
-                number(get(get(place, "region"), "startLine")),
-                number(get(get(place, "region"), "startColumn")),
-                rule.to_owned(),
-                string(get(get(result, "message"), "text")).to_owned(),
-            )
-        })
-        .collect()
-}
-
-#[test]
-fn every_format_reports_the_same_findings_and_exit_code() {
-    let folder = Folder::new("formats");
-    let files = [
-        folder.file("clean.atto", "fnc main(): int {\n  return 42;\n}\n"),
-        folder.file(
-            "unused.atto",
-            "fnc main(): int {\n  let int a = 0;\n  let int b = 1;\n  return 42;\n}\n",
-        ),
-        folder.file("broken.atto", "fnc main(): int {\n  return 42;\n"),
-        folder.file(
-            "a \"quoted\" \\ é漢🙂 name.atto",
-            "fnc main(): int {\n  let int c = 0;\n  return 1;\n}\n",
-        ),
-    ];
-    let paths: Vec<&str> = files.iter().map(String::as_str).collect();
-    // All four, only warnings, and nothing to report.
-    for (chosen, expected, codes) in [
-        (&paths[..], 4, [1, 1]),
-        (&paths[1..2], 2, [0, 1]),
-        (&paths[..1], 0, [0, 0]),
-    ] {
-        for (deny, exit) in [(false, codes[0]), (true, codes[1])] {
-            let report = |format: &str| {
-                let mut args = vec!["check", "--format", format];
-                if deny {
-                    args.push("--deny-warnings");
-                }
-                args.extend(chosen);
-                let output = run(CHECK, &args);
-                assert_eq!(code(&output), exit, "{format} deny={deny} {chosen:?}");
-                out(&output)
-            };
-            let text = text_findings(&report("text"));
-            assert_eq!(text.len(), expected, "{text:?}");
-            assert_eq!(sarif_findings(&report("sarif")), text);
-            parse_json(&report("json")).expect("json output parses");
-            let lines = report("jsonl");
-            let codes: Vec<String> = lines.lines().map(|line| parse_json(line).expect("each line parses"))
-                .filter(|line| matches!(line, Json::Obj(fields) if fields.iter().any(|(name, _)| name == "code")))
-                .map(|line| string(get(&line, "code")).to_owned()).collect();
-            assert_eq!(
-                codes,
-                text.iter()
-                    .map(|finding| finding.3.clone())
-                    .collect::<Vec<_>>()
-            );
-        }
-    }
-}
-
-#[test]
-#[ignore = "known bug: in any file with an import, method calls on parameters and most locals are reported as W_MISSING_IMPORT"]
-fn values_declared_in_the_file_need_no_import() {
-    let folder = Folder::new("locals");
-    let file = folder.file(
-        "locals.atto",
-        "import * as math from \"./math\";\n\
-         fnc total(Item item): int {\n\
-         \x20 let List<int> values = new List<int>();\n\
-         \x20 val scale = math.scale();\n\
-         \x20 return item.count + values.size() + scale.factor;\n\
-         }\n",
-    );
-    assert_eq!(out(&run(CHECK, &["check", &file])), "");
-}
-
-/// SARIF counts lines from 1, and GitHub refuses a report with a line 0.
-#[test]
-#[ignore = "known bug: a finding about a whole MIR document gets SARIF line 0 and column 0"]
-fn sarif_never_points_at_line_zero() {
-    let folder = Folder::new("sarif");
-    let mir = fs::read_to_string(format!("{ROOT}/tests/fixtures/accept-mir.json")).unwrap();
-    let broken = mir.replacen(
-        "\"expectedInstructionIds\":[1,",
-        "\"expectedInstructionIds\":[9,",
-        1,
-    );
-    assert_ne!(mir, broken);
-    let output = run(
-        CHECK,
-        &[
-            "verify-mir",
-            "--format",
-            "sarif",
-            &folder.file("mir.json", broken),
-        ],
-    );
-    assert_eq!(code(&output), 1, "{output:?}");
-    for (_, line, column, rule, _) in sarif_findings(&out(&output)) {
-        assert!(line >= 1 && column >= 1, "{rule} is at {line}:{column}");
     }
 }
 
@@ -443,13 +280,10 @@ fn compiler_reports_with_a_line_missing_repeated_or_swapped_are_refused() {
 #[test]
 fn no_single_changed_byte_crashes_a_program() {
     let folder = Folder::new("bytes");
-    let mir = fs::read_to_string(format!("{ROOT}/tests/fixtures/accept-mir.json")).unwrap();
     let mut random = 0x9E37_79B9_7F4A_7C15_u64;
     for (program, flags, good) in [
         (LOAN_CFG, vec![], loan_cfg()),
         (ACTOR_STATE, vec!["--cfg-v1"], diamond_report()),
-        (CHECK, vec!["verify-mir"], mir),
-        (CHECK, vec!["check"], "import * as m from \"./m\";\nfnc main(): int {\n  let int a = m.f(1, \"x\");\n  return a;\n}\n".into()),
     ] {
         for round in 0..40 {
             random ^= random << 13;
@@ -460,8 +294,14 @@ fn no_single_changed_byte_crashes_a_program() {
             bytes[at] = b"\0\n\t|\"\\{9-\xff"[(random >> 32) as usize % 10];
             let file = folder.file("input", &bytes);
             let output = run(program, &[&flags[..], &[file.as_str()]].concat());
-            assert!(matches!(code(&output), 0..=2), "round {round}, byte {at}: {output:?}");
-            assert!(!String::from_utf8_lossy(&output.stderr).contains("panicked"), "{output:?}");
+            assert!(
+                matches!(code(&output), 0..=2),
+                "round {round}, byte {at}: {output:?}"
+            );
+            assert!(
+                !String::from_utf8_lossy(&output.stderr).contains("panicked"),
+                "{output:?}"
+            );
         }
     }
 }

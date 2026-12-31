@@ -1,0 +1,695 @@
+//! Source-level ownership rules that one `.atto` file is enough to decide.
+//!
+//! The rules follow atto-spec: ownership operators are written at call sites
+//! only (`decisions/2026-12-31-ownership-operators-call-site-only.md`) and
+//! `language/implicit-argument-borrow-v1.md` gives the call contract.
+//!
+//! This is a lexical pass, not a proof. It reports a finding only when the
+//! callee has exactly one declaration in the file, the binding has exactly one
+//! declaration in the callable, and control flow cannot change the answer.
+//! Everything else is left to the compiler's own checker and to `verify-mir`,
+//! so silence here never means that a program is safe.
+
+use std::collections::BTreeMap;
+
+use crate::source_precheck_v1::{Finding, Severity, Token, TokenKind};
+
+/// An ownership operator appears in a declaration.
+pub const OPERATOR_IN_SIGNATURE: &str = "E_OWNERSHIP_OPERATOR_IN_SIGNATURE";
+/// `f(mut x)`: `mut` is not a call-site operator.
+pub const CALLSITE_MUT: &str = "E_CALLSITE_MUT_REQUIRES_BORROW";
+/// An owned value is passed bare to a `mut` parameter.
+pub const BORROW_MUT_REQUIRED: &str = "E_BORROW_MUT_REQUIRED";
+/// Loans in one call overlap, or `take!` targets a read-only parameter.
+pub const BORROW: &str = "E_BORROW";
+/// A binding is used after `take!` moved it.
+pub const MOVED: &str = "E_MOVED";
+
+const OPERATORS: &[&str] = &["borrow", "take", "share", "copy", "move"];
+const CONTROL: &[&str] = &[
+    "if", "elif", "while", "for", "loop", "match", "switch", "select", "catch", "guard", "unless",
+    "return", "await", "with", "on", "case", "and", "or", "not", "do", "then", "else",
+];
+/// Words that end a block or start an alternative path, so that a later use
+/// may not follow the transfer.
+const PATH_ENDS: &[&str] = &[
+    "fi", "done", "end", "else", "elif", "elsif", "elseif", "case", "on", "default", "catch",
+    "finally", "recover",
+];
+
+fn word(tokens: &[Token], at: usize) -> Option<&str> {
+    tokens.get(at).and_then(Token::word)
+}
+
+fn mark(tokens: &[Token], at: usize, expected: char) -> bool {
+    tokens.get(at).is_some_and(|token| token.mark(expected))
+}
+
+/// `borrow!`, `take!`, `share!`, `copy!` or `move!`, written without a gap.
+fn operator(tokens: &[Token], at: usize) -> Option<&str> {
+    let name = word(tokens, at).filter(|name| OPERATORS.contains(name))?;
+    let (keyword, bang) = (&tokens[at], tokens.get(at + 1)?);
+    (bang.mark('!')
+        && keyword.line == bang.line
+        && keyword.column + name.len() as u32 == bang.column)
+        .then_some(name)
+}
+
+/// First token after an operator, skipping `!!` and a following `mut`.
+fn operand(tokens: &[Token], at: usize) -> usize {
+    let mut next = at + 2;
+    if mark(tokens, next, '!') {
+        next += 1;
+    }
+    if word(tokens, next) == Some("mut") {
+        next += 1;
+    }
+    next
+}
+
+/// For every opening bracket, the index of its partner.
+fn partners(tokens: &[Token]) -> Vec<Option<usize>> {
+    let mut result = vec![None; tokens.len()];
+    let mut stack: Vec<(usize, char)> = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let TokenKind::Mark(ch) = token.kind else {
+            continue;
+        };
+        match ch {
+            '(' => stack.push((at, ')')),
+            '[' => stack.push((at, ']')),
+            '{' => stack.push((at, '}')),
+            // Delimiter errors are reported by the lexer; skip bad pairs.
+            _ => {
+                if let Some((open, _)) = stack.pop_if(|(_, close)| *close == ch) {
+                    result[open] = Some(at);
+                    result[at] = Some(open);
+                }
+            }
+        }
+    }
+    result
+}
+
+/// Split `open..close` at top-level commas. `<...>` counts as a bracket only
+/// in declarations, where it cannot be a comparison.
+fn items(tokens: &[Token], open: usize, close: usize, generics: bool) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = open + 1;
+    for at in open + 1..close {
+        let TokenKind::Mark(ch) = tokens[at].kind else {
+            continue;
+        };
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '<' if generics => depth += 1,
+            '>' if generics && !mark(tokens, at - 1, '-') && !mark(tokens, at - 1, '=') => {
+                depth -= 1;
+            }
+            ',' if depth == 0 => {
+                out.push((start, at));
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < close {
+        out.push((start, close));
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
+struct Formal {
+    writable: bool,
+    /// Accepts `take!`: marked `mut` or `rebind`, or written in the old form.
+    consumes: bool,
+    /// The formal has no ownership to check (`int`, `bool`, ...).
+    scalar: bool,
+}
+
+struct Callable {
+    name: Option<String>,
+    /// Index of the parameter list's `(` and `)`.
+    params: (usize, usize),
+    /// Body braces, when the body is written with braces.
+    body: Option<(usize, usize)>,
+    formals: Vec<Formal>,
+}
+
+const SCALARS: &[&str] = &[
+    "int", "uint", "bool", "float", "double", "char", "byte", "i8", "i16", "i32", "i64", "u8",
+    "u16", "u32", "u64", "usize", "isize", "f32", "f64", "void", "unit",
+];
+
+fn formal(tokens: &[Token], (from, to): (usize, usize)) -> Formal {
+    let words = || (from..to).filter_map(|at| word(tokens, at));
+    let old = (from..to).any(|at| matches!(operator(tokens, at), Some("take" | "move")));
+    let writable = words().any(|name| name == "mut");
+    let rebind = words().any(|name| name == "rebind");
+    Formal {
+        writable,
+        consumes: writable || rebind || old,
+        scalar: words().any(|name| SCALARS.contains(&name)),
+    }
+}
+
+/// Callables introduced by `fnc`, `mtd`, `routine` or `constructor`.
+fn callables(tokens: &[Token], pair: &[Option<usize>]) -> Vec<Callable> {
+    let mut out = Vec::new();
+    for at in 0..tokens.len() {
+        let Some(kind) = word(tokens, at)
+            .filter(|name| matches!(*name, "fnc" | "mtd" | "routine" | "constructor"))
+        else {
+            continue;
+        };
+        // `x.fnc` and `import fnc x` are not declarations.
+        if at > 0 && (mark(tokens, at - 1, '.') || word(tokens, at - 1) == Some("import")) {
+            continue;
+        }
+        // The parameter list is the last `(...)` before the result or body.
+        let mut cursor = at + 1;
+        let mut name = None;
+        let mut params = None;
+        while cursor < tokens.len() && cursor < at + 64 {
+            if mark(tokens, cursor, '(') {
+                let Some(close) = pair[cursor] else { break };
+                params = Some((cursor, close));
+                cursor = close + 1;
+                // `mtd (Type self) name(...)` and `name(mut this)(...)`.
+                let receiver = kind == "mtd" && name.is_none() && word(tokens, cursor).is_some();
+                if receiver || mark(tokens, cursor, '(') {
+                    continue;
+                }
+                break;
+            }
+            match &tokens[cursor].kind {
+                TokenKind::Word(text) => name = Some(text.clone()),
+                TokenKind::Mark('<') => {
+                    let mut depth = 0i32;
+                    while cursor < tokens.len() {
+                        if mark(tokens, cursor, '<') {
+                            depth += 1;
+                        } else if mark(tokens, cursor, '>') {
+                            depth -= 1;
+                        }
+                        if depth == 0 || mark(tokens, cursor, ';') || mark(tokens, cursor, '{') {
+                            break;
+                        }
+                        cursor += 1;
+                    }
+                }
+                TokenKind::Mark(';' | '{' | '}' | '=' | ')' | ',') => break,
+                _ => {}
+            }
+            cursor += 1;
+        }
+        let Some(params) = params else { continue };
+        let body = (params.1 + 1..tokens.len().min(params.1 + 96))
+            .find(|next| ['{', ';', '}'].iter().any(|ch| mark(tokens, *next, *ch)))
+            .filter(|next| mark(tokens, *next, '{'))
+            .and_then(|open| Some((open, pair[open]?)));
+        out.push(Callable {
+            name: name.filter(|_| kind != "constructor"),
+            params,
+            body,
+            formals: items(tokens, params.0, params.1, true)
+                .into_iter()
+                .map(|range| formal(tokens, range))
+                .collect(),
+        });
+    }
+    out
+}
+
+fn finding(token: &Token, code: &str, message: String) -> Finding {
+    Finding {
+        code: code.to_string(),
+        severity: Severity::Error,
+        line: token.line,
+        column: token.column,
+        message,
+    }
+}
+
+fn replacement(name: &str) -> &'static str {
+    match name {
+        "borrow" => "write `T x` for a read loan or `mut T x` for a writable one",
+        "take" | "move" => "write `rebind T x`, or `mut T x` if the body writes through it; the caller writes `take!`",
+        "share" => "write `Shared<T> x`",
+        _ => "write `T x`; the caller writes the copy",
+    }
+}
+
+fn signature_operators(tokens: &[Token], found: &[Callable], out: &mut Vec<Finding>) {
+    let mut report = |at: usize, name: &str| {
+        out.push(finding(
+            &tokens[at],
+            OPERATOR_IN_SIGNATURE,
+            format!(
+                "`{name}!` is a call-site operator and cannot appear in a signature; {}",
+                replacement(name)
+            ),
+        ));
+    };
+    for callable in found {
+        for (from, to) in items(tokens, callable.params.0, callable.params.1, true) {
+            for at in from..to {
+                // A default value is an expression, where operators are legal.
+                if mark(tokens, at, '=') && word(tokens, at - 1) != Some("lt") {
+                    break;
+                }
+                if let Some(name) = operator(tokens, at) {
+                    report(at, name);
+                    break;
+                }
+            }
+        }
+        // `): borrow! T {` in a result type.
+        let result = callable.params.1 + 1;
+        if mark(tokens, result, ':') {
+            if let Some(name) = operator(tokens, result + 1) {
+                report(result + 1, name);
+            }
+        }
+    }
+    // Methods written without a keyword: an operator followed by a type *and*
+    // a name can only be a parameter, since a call has one operand.
+    for at in 1..tokens.len() {
+        let Some(name) = operator(tokens, at) else {
+            continue;
+        };
+        let inside = found
+            .iter()
+            .any(|callable| callable.params.0 < at && at < callable.params.1);
+        if inside || !(mark(tokens, at - 1, '(') || mark(tokens, at - 1, ',')) {
+            continue;
+        }
+        let mut next = operand(tokens, at);
+        if word(tokens, next).is_none() {
+            continue;
+        }
+        next += 1;
+        if mark(tokens, next, '<') {
+            let mut depth = 0i32;
+            while next < tokens.len() && !mark(tokens, next, ';') {
+                if mark(tokens, next, '<') {
+                    depth += 1;
+                } else if mark(tokens, next, '>') {
+                    depth -= 1;
+                }
+                next += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        let named = word(tokens, next).is_some_and(|name| !matches!(name, "as" | "in" | "is"));
+        if named && (mark(tokens, next + 1, ',') || mark(tokens, next + 1, ')')) {
+            report(at, name);
+        }
+    }
+}
+
+/// How one argument uses a whole local binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    Bare,
+    Borrow,
+    Take,
+}
+
+struct Argument {
+    at: usize,
+    name: String,
+    usage: Use,
+    named: bool,
+}
+
+fn argument(tokens: &[Token], (from, to): (usize, usize)) -> Option<Argument> {
+    let mut at = from;
+    let mut named = false;
+    if word(tokens, at).is_some() && (mark(tokens, at + 1, ':') || mark(tokens, at + 1, '=')) {
+        at += 2;
+        named = true;
+    }
+    let (usage, place) = match operator(tokens, at) {
+        Some("take" | "move") => (Use::Take, operand(tokens, at)),
+        Some("borrow") => (Use::Borrow, operand(tokens, at)),
+        Some(_) => return None,
+        None => (Use::Bare, at),
+    };
+    let name = word(tokens, place)?.to_string();
+    (place + 1 == to).then_some(Argument {
+        at,
+        name,
+        usage,
+        named,
+    })
+}
+
+/// Bindings of one callable: how often a name is declared, and whether the
+/// declaration creates a fresh owner with `new`.
+fn bindings(tokens: &[Token], callable: &Callable) -> BTreeMap<String, (u32, bool)> {
+    let mut out: BTreeMap<String, (u32, bool)> = BTreeMap::new();
+    let mut add = |name: &str, fresh: bool| {
+        let entry = out.entry(name.to_string()).or_insert((0, fresh));
+        entry.0 += 1;
+        entry.1 = fresh;
+    };
+    for (from, to) in items(tokens, callable.params.0, callable.params.1, true) {
+        // Type-first `T x` ends in the name; name-first `x: T` starts with it.
+        let colon = (from..to).find(|at| mark(tokens, *at, ':'));
+        let name = match colon {
+            Some(colon) => word(tokens, colon - 1),
+            None => (from..to).rev().find_map(|at| word(tokens, at)),
+        };
+        if let Some(name) = name {
+            add(name, false);
+        }
+    }
+    let Some((open, close)) = callable.body else {
+        return out;
+    };
+    for at in open..close {
+        if !matches!(
+            word(tokens, at),
+            Some("val" | "let" | "var" | "const" | "for")
+        ) {
+            continue;
+        }
+        for next in at + 1..close.min(at + 24) {
+            if mark(tokens, next, '=')
+                || mark(tokens, next, ':')
+                || word(tokens, next) == Some("in")
+            {
+                if let Some(name) = word(tokens, next - 1) {
+                    // `val x: T = new T()` keeps its initializer after the type.
+                    let init = (next..close)
+                        .find(|at| mark(tokens, *at, '=') || mark(tokens, *at, ';'))
+                        .filter(|at| mark(tokens, *at, '='));
+                    add(
+                        name,
+                        init.is_some_and(|at| word(tokens, at + 1) == Some("new")),
+                    );
+                }
+                break;
+            }
+            if mark(tokens, next, ';') {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Index of the first token of the statement that contains `at`.
+fn statement_start(tokens: &[Token], at: usize, floor: usize) -> usize {
+    (floor..at)
+        .rev()
+        .find(|index| {
+            matches!(tokens[*index].kind, TokenKind::Mark(';' | '{' | '}'))
+                || matches!(
+                    word(tokens, *index),
+                    Some("do" | "then" | "else" | "fi" | "done" | "end")
+                )
+        })
+        .map_or(floor, |index| index + 1)
+}
+
+/// The first use of `name` that must run after the transfer at `at`.
+fn use_after_take(
+    tokens: &[Token],
+    (open, close): (usize, usize),
+    at: usize,
+    name: &str,
+) -> Option<usize> {
+    let start = statement_start(tokens, at, open + 1);
+    // `mark` covers `?:`, `&&`, `||` and arrows, whose operands may not run.
+    let conditional = (start..at).any(|index| {
+        matches!(tokens[index].kind, TokenKind::Mark('?' | '&' | '|'))
+            || (mark(tokens, index, '>')
+                && (mark(tokens, index - 1, '-') || mark(tokens, index - 1, '=')))
+            || matches!(
+                word(tokens, index),
+                Some(
+                    "if" | "elif"
+                        | "while"
+                        | "match"
+                        | "switch"
+                        | "select"
+                        | "on"
+                        | "case"
+                        | "defer"
+                        | "and"
+                        | "or"
+                        | "unless"
+                        | "guard"
+                        | "for"
+                        | "fnc"
+                        | "in"
+                )
+            )
+    });
+    if conditional {
+        return None;
+    }
+    let leaves = matches!(
+        word(tokens, start),
+        Some("return" | "throw" | "raise" | "panic" | "break" | "continue")
+    ) || mark(tokens, start, '^');
+    let mut depth = 0i32;
+    let mut index = operand(tokens, at) + 1;
+    while index < close {
+        match &tokens[index].kind {
+            TokenKind::Mark('{') => depth += 1,
+            TokenKind::Mark('}') => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            TokenKind::Mark(';') if leaves => return None,
+            TokenKind::Mark('?') if leaves => return None,
+            TokenKind::Mark(':') if leaves && !label(tokens, index) => return None,
+            TokenKind::Word(text) if PATH_ENDS.contains(&text.as_str()) => return None,
+            TokenKind::Word(text) if text == name => {
+                if mark(tokens, index - 1, '.') || label(tokens, index + 1) {
+                    index += 1;
+                    continue;
+                }
+                let assigned = mark(tokens, index + 1, '=') && !mark(tokens, index + 2, '=')
+                    || mark(tokens, index + 1, '<') && mark(tokens, index + 2, '-')
+                    || matches!(
+                        word(tokens, index - 1),
+                        Some("val" | "let" | "var" | "const" | "mut" | "for" | "new" | "is")
+                    );
+                return (!assigned).then_some(index);
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// `name:` directly inside a call's parentheses is an argument label.
+fn label(tokens: &[Token], colon: usize) -> bool {
+    mark(tokens, colon, ':')
+        && colon >= 2
+        && word(tokens, colon - 1).is_some()
+        && (mark(tokens, colon - 2, '(') || mark(tokens, colon - 2, ','))
+}
+
+/// Run the rules over a lexed file.
+pub(crate) fn check(tokens: &[Token]) -> Vec<Finding> {
+    let pair = partners(tokens);
+    let found = callables(tokens, &pair);
+    let mut out = Vec::new();
+    signature_operators(tokens, &found, &mut out);
+
+    // A callee is known when the file declares its name exactly once, in any
+    // role: overloads, methods and imports of the same name are left alone.
+    let mut known: BTreeMap<&str, Option<usize>> = BTreeMap::new();
+    for (index, callable) in found.iter().enumerate() {
+        if let Some(name) = &callable.name {
+            known
+                .entry(name)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(index));
+        }
+    }
+
+    // The innermost callable that contains a token decides its bindings.
+    for (index, callable) in found.iter().enumerate() {
+        let Some(body) = callable.body else { continue };
+        let scope = bindings(tokens, callable);
+        let nested: Vec<(usize, usize)> = found
+            .iter()
+            .enumerate()
+            .filter(|(other, inner)| {
+                *other != index && body.0 < inner.params.0 && inner.params.1 < body.1
+            })
+            .map(|(_, inner)| (inner.params.0, inner.body.map_or(inner.params.1, |b| b.1)))
+            .collect();
+        let once = |name: &str| scope.get(name).is_some_and(|(count, _)| *count == 1);
+        let fresh = |name: &str| {
+            scope
+                .get(name)
+                .is_some_and(|(count, new)| *count == 1 && *new)
+        };
+        let mut at = body.0 + 1;
+        while at < body.1 {
+            if let Some((_, end)) = nested.iter().find(|(from, to)| *from <= at && at <= *to) {
+                at = end + 1;
+                continue;
+            }
+            // Use after a transfer, whatever the callee is.
+            if let Some("take" | "move") = operator(tokens, at) {
+                let place = operand(tokens, at);
+                let whole = mark(tokens, place + 1, ')')
+                    || mark(tokens, place + 1, ',')
+                    || mark(tokens, place + 1, ';');
+                if let Some(name) = word(tokens, place).filter(|name| whole && once(name)) {
+                    if let Some(later) = use_after_take(tokens, body, at, name) {
+                        out.push(finding(
+                            &tokens[later],
+                            MOVED,
+                            format!(
+                                "`{name}` was moved by `take!` at {}:{} and cannot be used here",
+                                tokens[at].line, tokens[at].column
+                            ),
+                        ));
+                    }
+                }
+            }
+            if mark(tokens, at, '(') {
+                if let Some(close) = pair[at] {
+                    call(tokens, &found, &known, at, close, &fresh, &mut out);
+                }
+            }
+            at += 1;
+        }
+    }
+    out.sort_by_key(|finding| (finding.line, finding.column, finding.code.clone()));
+    out.dedup();
+    out
+}
+
+fn call(
+    tokens: &[Token],
+    found: &[Callable],
+    known: &BTreeMap<&str, Option<usize>>,
+    open: usize,
+    close: usize,
+    fresh: &dyn Fn(&str) -> bool,
+    out: &mut Vec<Finding>,
+) {
+    let Some(callee) = open
+        .checked_sub(1)
+        .and_then(|at| word(tokens, at))
+        .filter(|name| !CONTROL.contains(name))
+    else {
+        return;
+    };
+    let method = open >= 2 && mark(tokens, open - 2, '.');
+    let parts = items(tokens, open, close, false);
+
+    // `f(mut x)`. A declaration or a pattern is followed by something else.
+    let declares = matches!(
+        tokens.get(close + 1).map(|token| &token.kind),
+        Some(TokenKind::Mark('(' | '{' | ':' | '-' | '=') | TokenKind::Word(_))
+    );
+    let target = known.get(callee).copied().flatten().map(|at| &found[at]);
+    if !declares || (target.is_some() && !method) {
+        for (from, to) in &parts {
+            if word(tokens, *from) != Some("mut") {
+                continue;
+            }
+            let place = from + 1 + usize::from(mark(tokens, from + 1, '!'));
+            if let Some(name) =
+                word(tokens, place).filter(|name| place + 1 == *to && *name != "self")
+            {
+                out.push(finding(
+                    &tokens[*from],
+                    CALLSITE_MUT,
+                    format!("`mut` is not a call-site operator; write `{callee}(borrow! {name})`"),
+                ));
+            }
+        }
+    }
+
+    let Some(target) = target.filter(|_| !method) else {
+        return;
+    };
+    let arguments: Vec<Option<Argument>> =
+        parts.iter().map(|range| argument(tokens, *range)).collect();
+    let positional = arguments.len() == target.formals.len()
+        && arguments.iter().flatten().all(|argument| !argument.named);
+    if positional {
+        for (argument, formal) in arguments.iter().zip(&target.formals) {
+            let Some(argument) = argument else { continue };
+            if argument.usage == Use::Take && !formal.consumes {
+                out.push(finding(
+                    &tokens[argument.at],
+                    BORROW,
+                    format!(
+                        "`{callee}` takes this parameter as a read loan, so `take! {0}` cannot transfer it; pass `{0}`, or mark the parameter `mut` or `rebind`",
+                        argument.name
+                    ),
+                ));
+            }
+            if argument.usage == Use::Bare
+                && formal.writable
+                && !formal.scalar
+                && fresh(&argument.name)
+            {
+                out.push(finding(
+                    &tokens[argument.at],
+                    BORROW_MUT_REQUIRED,
+                    format!(
+                        "`{callee}` writes through this parameter; pass `borrow! {}`",
+                        argument.name
+                    ),
+                ));
+            }
+        }
+    }
+    // Loans made for one call live until it returns. Arguments run in source
+    // order, so a loan followed by a transfer or a writable loan overlaps.
+    for (later_index, later) in arguments.iter().enumerate() {
+        let Some(later) = later.as_ref().filter(|argument| fresh(&argument.name)) else {
+            continue;
+        };
+        let writes = |index: usize, argument: &Argument| {
+            positional
+                && argument.usage == Use::Borrow
+                && target.formals[index].writable
+                && !target.formals[index].scalar
+        };
+        for (earlier_index, earlier) in arguments[..later_index].iter().enumerate() {
+            let Some(earlier) = earlier
+                .as_ref()
+                .filter(|earlier| earlier.name == later.name && earlier.usage != Use::Take)
+            else {
+                continue;
+            };
+            let conflict = later.usage == Use::Take
+                || writes(later_index, later)
+                || writes(earlier_index, earlier);
+            if conflict {
+                out.push(finding(
+                    &tokens[later.at],
+                    BORROW,
+                    format!(
+                        "`{}` is already lent to an earlier argument of this call",
+                        later.name
+                    ),
+                ));
+                break;
+            }
+        }
+    }
+}

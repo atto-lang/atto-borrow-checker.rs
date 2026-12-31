@@ -5,7 +5,8 @@
 //! without parsing or type checking. It catches obvious issues only:
 //! unbalanced delimiters, unterminated strings/comments, unused local
 //! bindings, and qualified references through a namespace alias that
-//! was never imported. It is deliberately conservative and fail-closed
+//! was never imported. It also runs the ownership rules that one file is
+//! enough to decide (`source_ownership_v1`). It is deliberately conservative and fail-closed
 //! on constructs it cannot lex (backtick templates, for example, are
 //! treated as opaque literals whose contents are never scanned).
 //!
@@ -53,7 +54,7 @@ pub struct Finding {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum TokenKind {
+pub(crate) enum TokenKind {
     Word(String),
     /// String/char literal with quotes stripped.
     Literal(String),
@@ -62,23 +63,30 @@ enum TokenKind {
 }
 
 #[derive(Clone, Debug)]
-struct Token {
-    kind: TokenKind,
-    line: u32,
-    column: u32,
+pub(crate) struct Token {
+    pub(crate) kind: TokenKind,
+    pub(crate) line: u32,
+    pub(crate) column: u32,
 }
 
 impl Token {
-    fn word(&self) -> Option<&str> {
+    pub(crate) fn word(&self) -> Option<&str> {
         match &self.kind {
             TokenKind::Word(word) => Some(word),
             _ => None,
         }
     }
 
-    fn mark(&self, expected: char) -> bool {
+    pub(crate) fn mark(&self, expected: char) -> bool {
         matches!(&self.kind, TokenKind::Mark(mark) if *mark == expected)
     }
+}
+
+/// Letters of the atto-spec grammar: ASCII, basic Greek and Han script.
+fn is_letter(ch: char) -> bool {
+    ch.is_ascii_alphabetic()
+        || ch == '_'
+        || matches!(ch, 'Α'..='Ω' | 'α'..='ω' | 'Ά'..='Ώ' | 'ά'..='ώ' | '一'..='鿿')
 }
 
 /// Lex `source` into tokens, recording syntax findings for unbalanced
@@ -155,6 +163,29 @@ fn tokenize(source: &str) -> Option<(Vec<Token>, Vec<Finding>)> {
                     });
                 }
             }
+            // Template fence `|'...'|`: opaque, and may span lines.
+            '|' if source[start + 1..].starts_with('\'')
+                && !source[..start].ends_with('|')
+                && source[start + 2..].contains("'|") =>
+            {
+                let (start_line, start_column) = (line, column);
+                let length = source[start + 2..].find("'|").unwrap();
+                let inner = &source[start + 2..start + 2 + length];
+                column += 1;
+                for _ in 0..inner.chars().count() + 3 {
+                    if let Some((_, '\n')) = chars.next() {
+                        line += 1;
+                        column = 1;
+                    } else {
+                        column += 1;
+                    }
+                }
+                tokens.push(Token {
+                    kind: TokenKind::Literal(inner.to_string()),
+                    line: start_line,
+                    column: start_column,
+                });
+            }
             '"' | '\'' | '`' => {
                 let quote = ch;
                 let (start_line, start_column) = (line, column);
@@ -210,13 +241,13 @@ fn tokenize(source: &str) -> Option<(Vec<Token>, Vec<Finding>)> {
                     line: start_line,
                     column: start_column,
                 });
-                let _ = start;
             }
-            _ if ch.is_ascii_alphabetic() || ch == '_' => {
+            _ if is_letter(ch) => {
                 let mut word = String::from(ch);
+                let word_column = column;
                 column += 1;
                 while let Some((_, next)) = chars.peek() {
-                    if next.is_ascii_alphanumeric() || *next == '_' {
+                    if is_letter(*next) || next.is_ascii_digit() {
                         word.push(*next);
                         chars.next();
                         column += 1;
@@ -224,7 +255,6 @@ fn tokenize(source: &str) -> Option<(Vec<Token>, Vec<Finding>)> {
                         break;
                     }
                 }
-                let word_column = column - word.len() as u32;
                 tokens.push(Token {
                     kind: TokenKind::Word(word),
                     line,
@@ -721,51 +751,129 @@ fn imported_aliases(tokens: &[Token]) -> BTreeSet<String> {
     aliases
 }
 
+/// What a brace-delimited region of a file is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Region {
+    Callable,
+    Type,
+    Other,
+}
+
+/// Classify the region that `tokens[open]` (a `{`) starts, from the header
+/// written since the previous statement or block.
+fn region(tokens: &[Token], open: usize) -> Region {
+    let start = (0..open)
+        .rev()
+        .find(|at| tokens[*at].mark(';') || tokens[*at].mark('{') || tokens[*at].mark('}'))
+        .map_or(0, |at| at + 1);
+    let header = &tokens[start..open];
+    let mut kind = Region::Other;
+    for token in header {
+        match token.word() {
+            Some("class" | "actor" | "struct" | "enum" | "trait" | "interface" | "contract") => {
+                kind = Region::Type;
+            }
+            Some("fnc" | "mtd" | "routine" | "constructor" | "receive") => {
+                kind = Region::Callable;
+            }
+            Some(
+                "if" | "elif" | "else" | "while" | "for" | "loop" | "match" | "switch" | "select"
+                | "try" | "catch" | "finally" | "do" | "block" | "defer",
+            ) => kind = Region::Other,
+            // `name(...): T {` is a method written without a keyword.
+            _ if token.mark('(') && kind == Region::Type => kind = Region::Callable,
+            _ => {}
+        }
+    }
+    if kind == Region::Other
+        && header.first().and_then(Token::word).is_some()
+        && header.get(1).is_some_and(|token| token.mark('('))
+        && header
+            .iter()
+            .any(|token| token.mark(':') || token.mark('>'))
+    {
+        kind = Region::Callable;
+    }
+    kind
+}
+
 /// Collect local bindings from `let`/`var` declarations. Handles both
 /// type-first (`let int count = 0;`) and plain (`let count = 0;`)
-/// forms. Returns `(name, line, column)` for each binding.
+/// forms. Fields of a class, actor or struct are part of its interface
+/// and are not locals. Returns `(name, line, column)` for each binding.
 fn local_bindings(tokens: &[Token]) -> Vec<(String, u32, u32)> {
     let mut bindings = Vec::new();
-    let mut index = 0;
-    while index < tokens.len() {
-        if matches!(tokens[index].word(), Some("let") | Some("var")) {
-            // Candidate name is the word before the first `=` that
-            // follows, provided it is within two words of the keyword.
-            for offset in [1usize, 2] {
-                if let Some(name_token) = tokens.get(index + offset) {
-                    if name_token.word().is_some_and(|word| !word.starts_with('_'))
-                        && tokens
-                            .get(index + offset + 1)
-                            .is_some_and(|token| token.mark('='))
-                    {
-                        bindings.push((
-                            name_token.word().unwrap().to_string(),
-                            name_token.line,
-                            name_token.column,
-                        ));
-                        break;
-                    }
+    let mut regions = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.mark('{') {
+            regions.push(region(tokens, index));
+        } else if token.mark('}') {
+            regions.pop();
+        }
+        if !matches!(token.word(), Some("let") | Some("var")) {
+            continue;
+        }
+        let nearest = regions.iter().rev().find(|kind| **kind != Region::Other);
+        if nearest != Some(&Region::Callable) {
+            continue;
+        }
+        // Candidate name is the word before the first `=` that
+        // follows, provided it is within two words of the keyword.
+        for offset in [1usize, 2] {
+            if let Some(name_token) = tokens.get(index + offset) {
+                if name_token.word().is_some_and(|word| !word.starts_with('_'))
+                    && tokens
+                        .get(index + offset + 1)
+                        .is_some_and(|token| token.mark('='))
+                {
+                    bindings.push((
+                        name_token.word().unwrap().to_string(),
+                        name_token.line,
+                        name_token.column,
+                    ));
+                    break;
                 }
             }
         }
-        index += 1;
     }
     bindings
 }
 
-/// Run the lexical pre-checks over `source`. Returns `None` when the
-/// source exceeds [`MAX_SOURCE_BYTES`].
+/// Choices that change what [`check_source_with`] reports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourceOptions {
+    /// Report ownership operators in signatures and `f(mut x)` arguments as
+    /// warnings. For source that is still pinned to a compiler that requires
+    /// the older spellings.
+    pub allow_legacy_syntax: bool,
+}
+
+/// Run every source check over `source` with the default options. Returns
+/// `None` when the source exceeds [`MAX_SOURCE_BYTES`].
 pub fn check_source(source: &str) -> Option<Vec<Finding>> {
+    check_source_with(source, SourceOptions::default())
+}
+
+/// Run the lexical pre-checks and the source ownership rules over `source`.
+/// Returns `None` when the source exceeds [`MAX_SOURCE_BYTES`].
+pub fn check_source_with(source: &str, options: SourceOptions) -> Option<Vec<Finding>> {
     let (tokens, mut findings) = tokenize(source)?;
     let aliases = imported_aliases(&tokens);
     let bindings = local_bindings(&tokens);
 
     // Unused bindings: a name that appears exactly once as a word
-    // token (its own binding) is never referenced.
+    // token (its own binding) is never referenced. Text inside a literal
+    // counts as a use, because it may interpolate the binding.
     let mut word_counts: BTreeMap<&str, usize> = BTreeMap::new();
     for token in &tokens {
-        if let Some(word) = token.word() {
-            *word_counts.entry(word).or_insert(0) += 1;
+        match &token.kind {
+            TokenKind::Word(word) => *word_counts.entry(word).or_insert(0) += 1,
+            TokenKind::Literal(text) => {
+                for word in text.split(|ch: char| !is_letter(ch) && !ch.is_ascii_digit()) {
+                    *word_counts.entry(word).or_insert(0) += 1;
+                }
+            }
+            _ => {}
         }
     }
     for (name, line, column) in &bindings {
@@ -780,49 +888,82 @@ pub fn check_source(source: &str) -> Option<Vec<Finding>> {
         }
     }
 
-    // Missing imports: `ident.` where `ident` is not an imported
-    // alias, not a local binding, and not `self`. Only reported when
-    // the file imports at least one namespace, so files that use
-    // built-in namespaces without imports are not flagged wholesale.
+    // Missing imports: `ident.` where nothing in the file could declare
+    // `ident`. Only reported when the file imports something, so files that
+    // rely on built-in namespaces are not flagged wholesale. A name that also
+    // appears on its own (a parameter, a local, a field, a type) is a value
+    // or a declaration of this file, not a namespace.
     if !aliases.is_empty() {
-        let bound: BTreeSet<&str> = bindings.iter().map(|(name, _, _)| name.as_str()).collect();
-        // Dotted paths inside import statements (`std.time`,
-        // `std.collections.HashMap`) are import syntax, not qualified
-        // references; skip tokens from `import` through `;`.
+        // Dotted paths inside import statements (`std.time`) are import
+        // syntax; skip tokens from `import` through `;`.
         let mut in_import = false;
-        for (index, window) in tokens.windows(2).enumerate() {
-            if tokens[index].word() == Some("import") {
-                in_import = true;
-            }
-            if in_import {
-                if window[1].mark(';') {
+        let body: Vec<usize> = (0..tokens.len())
+            .filter(|index| {
+                let start = tokens[*index].word() == Some("import")
+                    && (*index == 0 || !tokens[*index - 1].mark('.'));
+                in_import |= start;
+                let inside = in_import;
+                if tokens[*index].mark(';') {
                     in_import = false;
                 }
+                !inside
+            })
+            .collect();
+        let dotted = |index: usize| tokens.get(index + 1).is_some_and(|next| next.mark('.'));
+        let member = |index: usize| {
+            index > 0
+                && (tokens[index - 1].mark('.')
+                    || index > 1 && tokens[index - 1].mark(':') && tokens[index - 2].mark(':'))
+        };
+        let declared: BTreeSet<&str> = body
+            .iter()
+            .filter(|index| !dotted(**index) && !member(**index))
+            .filter_map(|index| tokens[*index].word())
+            .collect();
+        for index in body {
+            let Some(qualifier) = tokens[index].word() else {
                 continue;
-            }
-            if let (Some(qualifier), dot) = (window[0].word(), &window[1]) {
-                if dot.mark('.')
-                    && qualifier != "self"
-                    && !aliases.contains(qualifier)
-                    && !bound.contains(qualifier)
-                {
-                    findings.push(Finding {
-                        code: "W_MISSING_IMPORT".to_string(),
-                        severity: Severity::Warning,
-                        line: window[0].line,
-                        column: window[0].column,
-                        message: format!(
-                            "qualified reference '{qualifier}.' has no matching import"
-                        ),
-                    });
-                }
+            };
+            if dotted(index)
+                && !member(index)
+                && !PRELUDE.contains(&qualifier)
+                && !aliases.contains(qualifier)
+                && !declared.contains(qualifier)
+            {
+                findings.push(Finding {
+                    code: "W_MISSING_IMPORT".to_string(),
+                    severity: Severity::Warning,
+                    line: tokens[index].line,
+                    column: tokens[index].column,
+                    message: format!("qualified reference '{qualifier}.' has no matching import"),
+                });
             }
         }
+    }
+
+    for mut finding in crate::source_ownership_v1::check(&tokens) {
+        if options.allow_legacy_syntax
+            && matches!(
+                finding.code.as_str(),
+                crate::source_ownership_v1::OPERATOR_IN_SIGNATURE
+                    | crate::source_ownership_v1::CALLSITE_MUT
+            )
+        {
+            finding.severity = Severity::Warning;
+        }
+        findings.push(finding);
     }
 
     findings.sort_by_key(|finding| (finding.line, finding.column, finding.code.clone()));
     Some(findings)
 }
+
+/// Names that are visible without an import: `self`, the automatic prelude
+/// (`atto-spec/language/automatic-prelude-v1.md`) and the hosted `stdio`.
+const PRELUDE: &[&str] = &[
+    "self", "stdio", "Option", "Result", "Error", "Array", "Slice", "Pair", "Range", "Iterator",
+    "List", "Vec", "Map", "Set", "Box", "String", "string", "int", "Integer", "Math", "Future",
+];
 
 #[cfg(test)]
 mod tests {

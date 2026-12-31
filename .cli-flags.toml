@@ -1,0 +1,64 @@
+# Options of atto-borrow-check. cli/tests/contract.rs fails when this file, the
+# parser, --help or docs/CLI_V1.md disagree.
+
+[identity]
+service = "atto-borrow-check"
+type_name = "AttoBorrowCheckEnv"
+
+[parse]
+allow_unknown = false
+
+[env]
+# Settings never come from a project's .env file.
+load = false
+
+[flags.format]
+type = "string"
+default = "text"
+help = "Output format: text, json, jsonl or sarif (history: text or json)."
+
+[flags.deny_warnings]
+type = "bool"
+help = "Exit 1 on warnings too."
+
+[flags.allow_legacy_syntax]
+type = "bool"
+help = "Report pre-2026-12-31 ownership spellings as warnings."
+
+[flags.stdin_name]
+type = "string"
+default = "<stdin>"
+help = "Path to report for source read from standard input."
+
+[flags.log]
+env = "ATTO_BORROW_LOG"
+type = "string"
+help = "JSON Lines log of runs."
+
+[flags.db]
+env = "ATTO_BORROW_DB"
+type = "string"
+help = "SQLite database of runs."
+
+[flags.label]
+env = "ATTO_BORROW_LABEL"
+type = "string"
+help = "Name for the recorded run. Defaults to the current folder's name."
+
+[flags.limit]
+type = "int"
+default = 20
+help = "How many of the newest runs to list, 1 to 500."
+
+[flags.keep]
+type = "int"
+help = "How many of the newest runs prune keeps."
+
+[flags.listen]
+type = "string"
+default = "127.0.0.1:4177"
+help = "Dashboard address."
+
+[flags.allow_remote]
+type = "bool"
+help = "Permit a dashboard address that other machines can reach. There is no login."

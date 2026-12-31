@@ -31,11 +31,10 @@ const USAGE: &str = "usage:
       Strict paired-settlement verification, without hybrid fallback.
   atto-borrow-conform cross-check <report.jsonl|-> [--allow-stricter|--require-agreement] [--source-inventory <inventory.json>] [--require-mir] [--engine v0|hybrid] [--cache-dir <dir>]
       L3: re-verify each backend-exported function and classify disagreement.
-      --cache-dir reuses per-function verdicts keyed on canonical MIR content
-      and the checker binary hash (incremental; see verdict_cache_v1).|hybrid]
-      L3: re-verify each backend-exported function and classify disagreement.
       --require-agreement fails any record without a matching canonical verdict.
       --source-inventory binds the report to independent source and function identities and requires agreement.
+      --cache-dir reuses per-function verdicts keyed on canonical MIR content
+      and the checker binary hash (incremental; see verdict_cache_v1).
   atto-borrow-conform registry
       Print the canonical code registry as TSV (code, class, families).";
 

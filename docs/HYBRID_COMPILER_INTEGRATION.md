@@ -1,34 +1,37 @@
-# Hybrid in-pass + canonical borrow checker
+# Compiler integration
 
-**Design target — draft V0, not yet compiler integrated or release certified.**
+**Rule: every compiler does its own complete borrow checking in its own passes.** The Rust checker in this repository is a reference that runs on its own, for debugging, conformance runs, CI and MCP tools. A compiler must not call, link or embed it, send functions to it, or skip a check because it exists.
 
-## Decision
+An earlier draft of this document let a compiler hand complex functions to a shared verifier through FFI or a worker process. That design is withdrawn. A compiler that cannot decide a function rejects it with its own diagnostic.
 
-Every AttoLang backend retains a small, native-language incremental checker **inside existing compiler passes**:
+## Where each checker lives
+
 - Java/GraalVM: Java `OwnershipChecker` and typed IR construction.
-- .NET NativeAOT: C# type/CFG/CIL compiler passes.
+- .NET NativeAOT: C# type, CFG and CIL passes.
 - LLVM: C++ semantic resolution, CFG and IR generation.
-- Wasm: its source frontend (not just JavaScript actor-arena runtime).
-- Cranelift: Rust typed frontend/CLIF pipeline.
-- Forge and other `oreslang-source.*` repositories are additional targets before a universal parity claim.
+- Wasm: its source frontend, not only the JavaScript actor-arena runtime.
+- Cranelift: Rust typed frontend and CLIF pipeline. Sharing a language with this repository does not change the rule.
+- Forge and other `atto-source.*` repositories follow the same rule.
 
-The Rust crate in this repository is a **canonical, backend-neutral verification implementation**. Compilers need not embed a Rust process on every source statement.
+## Inside a compiler
 
-## Incremental compilation fast path
+1. Resolve a typed owner or place ID and the Copy, Send and Share facts during ordinary type checking.
+2. Update ownership and loan state while building the typed MIR and CFG in the same pass. Cache by function IR fingerprint, rule-set version and type-fact digest.
+3. Decide every function locally. Reject what cannot be proved.
 
-1. Resolve a canonical typed owner/place ID and compiler-attested, transitive Copy/Send/Share witness during ordinary type checking.
-2. Update an ownership/loan lattice while traversing the same AST-to-typed-MIR and CFG construction pass. Cache by stable function IR fingerprint + rule set version + type witness digest.
-3. If the function lies in an explicitly verified simple profile, permit in-pass checking without an additional out-of-process Rust invocation. The allowed profile must have differential equivalence evidence with the Rust checker; a local-only PASS is **never** automatically release-certified.
-4. Otherwise send the canonical typed MIR function graph to the shared verifier through an in-process library/FFI bridge or invoke a cached worker in the compile daemon. If the shared verifier is absent, version-mismatched, or rejects, fail closed.
-5. Run the Rust checker on every supported function under a shadow differential CI mode, compare exact diagnostic categories and cleanup plans, then build positive guest and AOT tests. A production fast path is enabled only after parity evidence on every feature it accepts.
+Avoid re-parsing, serializing syntax trees on the hot path, and repeating the analysis of unchanged functions.
 
-### Performance
+## Comparing a compiler with the reference
 
-Avoid re-parsing, serializing ASTs as JSON on the hot path, repeated analysis of unchanged functions, and launching a Rust process per function. Use typed event streams or arenas. Rust can be built as a static library with a stable C ABI for LLVM; a managed C ABI bridge or sidecar is possible for .NET, and Java can use a native bridge or a persistent helper. Avoid requiring host-native FFI in browser Wasm by compiling a compatible Rust verifier to Wasm or using an independently proven in-pass adapter. None of these integrations is implemented in V0.
+This happens in conformance runs, outside compilation.
 
-### Safety rule
+1. The compiler exports its typed MIR and its own verdicts, in the format of [WIRE_FORMAT_V1.md](WIRE_FORMAT_V1.md).
+2. `atto-borrow-conform cross-check` verifies each function again and classifies every difference.
+3. Diagnostic categories and cleanup plans must match before a backend claims parity for a feature. Running guest programs is separate evidence.
 
-If the Java/C#/C++ local algorithm and canonical Rust disagree, **never use the permissive result**. Raise a compiler-internal provenance diagnostic, preserve the source/IR fixtures, and block guest code generation. Independently validate provenance of nominal traits and source-to-MIR lowering. Never let a user construct trusted Copy/Send witnesses or arbitrary ownership MIR.
+### When they disagree
+
+Treat the program as unsafe until the difference is explained, keep the source and IR as fixtures, and fix whichever side breaks the spec. The reference is not automatically right: atto-spec decides. A difference never makes a compiler accept a program that it rejected. Check the source-to-MIR lowering and nominal traits separately, and never let user code construct trusted Copy or Send facts or ownership MIR.
 
 ## Required next MIR features
 
@@ -42,7 +45,7 @@ V0 is intentionally **acyclic, ownership-root based and conservative**. Extend t
 - Distinguish Sendable (actor transport) from Serializable (network encoding). No automatic transitive Copy from Send.
 - Stable diagnostics, source spans and ownership proof receipts.
 
-The present V0 `Traits` values are supplied by trusted compiler adapters but **are not themselves cryptographically authenticated proofs**. Direct consumers of `verify()` must not treat untrusted trait flags as proof. No native compiler call paths exist yet. The V0 verifier reports only bounded source-free CFG checks.
+The present V0 `Traits` values are supplied by trusted compiler adapters but **are not themselves cryptographically authenticated proofs**. Direct consumers of `verify()` must not treat untrusted trait flags as proof. The V0 verifier reports only bounded source-free CFG checks.
 
 ## Relation to existing work
 
