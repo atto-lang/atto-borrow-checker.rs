@@ -27,6 +27,9 @@ jobs:
       - name: Build atto-borrow-check
         run: cargo build --locked --bin atto-borrow-check
 
+      - name: Build without SQLite
+        run: cargo check --locked -p atto-borrow-check --no-default-features --all-targets
+
       - name: Clean example passes
         run: ./target/debug/atto-borrow-check check examples/clean.atto
 

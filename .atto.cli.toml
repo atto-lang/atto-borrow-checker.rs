@@ -1,0 +1,15 @@
+schema_version = "1"
+
+[package]
+name = "atto-borrow-check"
+version = "0.2.0"
+kind = "cli"
+description = "Reference borrow checker for AttoLang"
+license = "Apache-2.0"
+
+[package.repository]
+vcs = "git"
+url = "https://github.com/atto-lang/atto-borrow-checker.rs"
+
+[cli]
+name = "atto-borrow-check"

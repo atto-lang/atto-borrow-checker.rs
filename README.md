@@ -1,18 +1,29 @@
 > **AI agent instructions (organization-wide):** Before working on code, issues, or pull requests, read and follow the [organization `AGENTS.md`](https://github.com/atto-lang/.github/blob/main/AGENTS.md), including its **merge-first stealth-development policy**. Honor any repository-local `AGENTS.md`, explicit holds, and GitHub-enforced rules.
 
-# AttoLang canonical borrow checker (Rust)
+# AttoLang reference borrow checker (Rust)
 
-This repository hosts the **shared ownership verification core** for AttoLang. The language contract is canonical, but the fast compiler implementation remains local to each backend: Java/GraalVM, .NET/C#, LLVM/C++, Wasm, and Cranelift/Rust. Forge and other `atto-source.*` backends are additional conformance targets.
+A standalone reference implementation of AttoLang's ownership and loan rules. Run it when you want an independent answer: to debug a rejection, compare a compiler with the reference, or give CI, an editor or an MCP agent a second opinion.
+
+**It is not part of any compiler.** Every `atto-source.*` compiler does its own complete borrow checking in its own passes. A compiler must not call, link or embed this checker, or skip a check because this checker exists.
+
+```sh
+cargo install --locked --git https://github.com/atto-lang/atto-borrow-checker.rs atto-borrow-check
+atto-borrow-check check src --db runs.db   # check source and record the run
+atto-borrow-check explain E_MOVED          # what a diagnostic means
+atto-borrow-check serve --db runs.db       # dashboard on 127.0.0.1:4177
+```
+
+See the [command-line guide](docs/CLI_V1.md) and [use with MCP](mcp/README.md).
 
 ## Canonical naming and specification
 
 [atto-borrow-checker.rs](https://github.com/atto-lang/atto-borrow-checker.rs) is the maintained AttoLang repository. Use `.atto` source, `atto-*` repository names, and [atto-spec](https://github.com/atto-lang/atto-spec) for current language rules (ownership, borrowing, effects, actors, and syntax). Distinguish proposed and parser-only features from independently executed compiler support in [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance). Naming migration does not by itself rename implementation artifacts, guarantee backend compatibility or certify guest execution.
 
-## Hybrid compiler architecture
+## Compilers and the reference checker
 
-Compiler-local type inference, ownership state changes and CFG construction can happen **in the same pass**. Repeated serialization, re-parsing and an external Rust process per function are not required. The shared Rust checker is used for independent proof, complex or unknown flows, and differential conformance; only equivalence-proven local fast paths may bypass its per-function invocation. When a local and canonical result disagree, fail closed.
+A compiler infers types, updates ownership state and builds its control-flow graph in the same passes, in its own language, and its own checker decides whether the program compiles. This repository checks those decisions from outside: a compiler can export its MIR, and `atto-borrow-conform cross-check` compares its verdicts with the reference in conformance runs. A disagreement is a bug in one of the two and fails the conformance run. It never makes a compiler accept a program that it rejected.
 
-See [hybrid integration design](docs/HYBRID_COMPILER_INTEGRATION.md).
+See [compiler integration](docs/HYBRID_COMPILER_INTEGRATION.md).
 
 ## Ownership-bang master verification (draft V1)
 
@@ -48,7 +59,7 @@ cargo test --all-targets --locked
 cargo test --all-targets --locked --release
 ```
 
-No external Rust dependencies are required. The reconciled baseline has executed local Rust tests; see [integration evidence and remaining work](docs/INTEGRATION_BASELINE.md). These are library/model tests, **not guest compiler certification**. The crate does not parse .atto, verify type trait/layout provenance, prove pinned continuations, or integrate into production backend code generation. V0/MIR V1 still reject cyclic CFGs. Do not promote host-only assertions to guest compiler certification.
+The library has no external dependencies. The command-line program in `cli/` adds only SQLite, for `--db`. The reconciled baseline has executed local Rust tests; see [integration evidence and remaining work](docs/INTEGRATION_BASELINE.md). These are library/model tests, **not guest compiler certification**. The crate does not parse .atto, verify type trait/layout provenance, prove pinned continuations, or integrate into production backend code generation. V0/MIR V1 still reject cyclic CFGs. Do not promote host-only assertions to guest compiler certification.
 
 V0 preflights a cumulative 100,000-operation limit as well as per-block and
 edge limits, before semantic scanning or shadow publication. MIR uses the same
@@ -64,7 +75,9 @@ V0 now also distinguishes actor-owned mailbox moves and Copy+Send snapshots from
 
 ## Backend conformance
 
-Each `atto-source.*` compiler keeps its own in-pass borrow checker; this crate is the master oracle that cross-verifies them. [`docs/CONFORMANCE_PLAN.md`](docs/CONFORMANCE_PLAN.md) defines three levels: L1 graph corpus with exact codes, L2 `.atto` source fixtures with family codes, and L3 re-verification of each backend's exported MIR. The `atto-borrow-conform` binary runs L1 and L3 over the formats in [`docs/WIRE_FORMAT_V1.md`](docs/WIRE_FORMAT_V1.md). The library still has no external dependencies.
+Each `atto-source.*` compiler keeps its own in-pass borrow checker; this crate is the reference that conformance runs compare them with. [`docs/CONFORMANCE_PLAN.md`](docs/CONFORMANCE_PLAN.md) defines three levels: L1 graph corpus with exact codes, L2 `.atto` source fixtures with family codes, and L3 re-verification of each backend's exported MIR. The `atto-borrow-conform` binary runs L1 and L3 over the formats in [`docs/WIRE_FORMAT_V1.md`](docs/WIRE_FORMAT_V1.md). The library still has no external dependencies.
+
+`tests/borrow_admission_v1.rs` compares the checker with the loan-state table that `stdlib/core/borrow_admission.atto` in [atto-common-source](https://github.com/atto-lang/atto-common-source) is also tested against.
 
 Related work: [AttoLang platform conformance](https://github.com/atto-lang/atto-platform-conformance) and [Rust static analysis](https://github.com/atto-lang/atto-static-analysis.rs).
 
@@ -92,36 +105,17 @@ Intended command: `atto borrow-check`; v1 records built-in orchestration owned b
 
 ### Standalone `atto-borrow-check` CLI (implemented)
 
-This repository ships a standalone, CLI-only binary, `atto-borrow-check`
-(`src/bin/atto-borrow-check.rs`), for use in prod CI/CD pipelines and
-workflow hooks. Each `atto-source.*` compiler keeps its own fast
-in-pass borrow checking; this tool is the deep, independent oracle.
-See [docs/CLI_V1.md](docs/CLI_V1.md).
+The program lives in [`cli/`](cli/); [docs/CLI_V1.md](docs/CLI_V1.md) is the full guide.
 
-```sh
-atto-borrow-check check <file.atto>... [--format text|json|jsonl|sarif] [--deny-warnings]
-atto-borrow-check verify-mir <mir.json|-> [--format text|json|jsonl|sarif] [--deny-warnings]
-```
+| Command | Purpose |
+| --- | --- |
+| `check` | Source rules over files, folders or standard input: ownership operators in signatures and calls, use after `take!`, conflicting loans in one call, unbalanced delimiters, unused bindings and missing imports. **Not** a proof that the program is safe. |
+| `verify-mir` | Canonical verification of one exported `atto-borrow-mir-v1` function. |
+| `explain` | Reason, example and spec link for a diagnostic. |
+| `history`, `prune`, `serve` | List recorded runs, limit their number, or show them in a local dashboard. |
+| `capabilities` | Machine-readable features, for tools such as the MCP server. |
 
-- `check` runs lexical source pre-checks (`src/source_precheck_v1.rs`),
-  the same shallow pass a formatter makes: unbalanced delimiters,
-  unterminated strings/comments, unused local bindings, and qualified
-  references through namespace aliases that were never imported
-  (including grouped `import class (a, b), type (d, e), module() from
-  [pkg] './xyz';` forms with `()` or `[]` groups, kind-inside groups,
-  aliases, `namespace`/`ns`, `import pkg`, and direct brace trees,
-  following `atto-spec/language/static-imports-v2.md`). These are
-  pre-checks, **not** borrow proofs.
-- `verify-mir` runs the deep canonical verification
-  (`conformance_v1::verdict_for_mir`) over one `atto-borrow-mir-v1`
-  function.
-- Output formats: `text` (default), `json`, `jsonl`, and `sarif`
-  (SARIF 2.1.0 for GitHub Actions annotations). Exit status: `0`
-  clean, `1` findings, `2` usage or input error. Input is bounded
-  (1 MiB source, 16 MiB MIR) and the crate stays dependency-free.
-- A ready-to-use workflow hook lives in
-  `.github/workflows/borrow-check.yml`; example inputs are in
-  `examples/clean.atto` and `examples/warnings.atto`.
+Output is `text`, `json`, `jsonl` or `sarif`. Exit status is `0` clean, `1` findings, `2` usage, input or recording error. Runs are recorded only when `--log` or `--db` is given. [`borrow-check.yml`](.github/workflows/borrow-check.yml) shows a workflow that uploads SARIF.
 
 ### Specification and qualification
 

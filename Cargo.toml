@@ -1,3 +1,9 @@
+[workspace]
+members = [".", "cli"]
+# Plain `cargo build`, `cargo test` and `cargo run --bin` at the root cover both.
+default-members = [".", "cli"]
+resolver = "2"
+
 [package]
 name = "atto-borrow-checker"
 version = "0.1.0"
@@ -14,10 +20,8 @@ path = "src/lib.rs"
 name = "atto-cfg-ssa-check"
 path = "src/bin/atto_cfg_ssa_check.rs"
 
-[[bin]]
-name = "atto-borrow-check"
-path = "src/bin/atto-borrow-check.rs"
-
+# The library stays dependency-free. Anything that needs a dependency, such as
+# SQLite, belongs in `cli/`.
 [dependencies]
 
 [lints.clippy]

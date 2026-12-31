@@ -50,6 +50,8 @@ pub mod reference_capability_mir_v1;
 /// Real host-side Arc/Weak, immutable graph, and Pin<Box<T>> safety model.
 /// Native guest admission still requires independently verified compiler IR.
 pub mod runtime_capabilities_v1;
+/// Ownership rules that one source file is enough to decide.
+pub mod source_ownership_v1;
 /// Lexical source pre-checks (unused bindings, missing imports,
 /// unbalanced delimiters) for the `atto-borrow-check` CLI.
 pub mod source_precheck_v1;

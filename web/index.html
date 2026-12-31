@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Atto borrow checker</title>
+<link rel="stylesheet" href="/dashboard.css">
+<script src="/dashboard.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Atto borrow checker</h1>
+  <p>Runs of the reference checker. A clean <code>check</code> covers source rules only; it does not prove a program safe.</p>
+</header>
+<main>
+  <form class="filters" id="filters">
+    <label>Label <select id="label"><option value="">All</option></select></label>
+    <label>Command <select id="command"><option value="">All</option></select></label>
+    <span id="status" role="status"></span>
+  </form>
+
+  <section class="tiles" aria-label="Latest run" id="tiles"></section>
+
+  <section class="card">
+    <h2>Findings per run</h2>
+    <p class="legend"><span class="key error"></span> Errors <span class="key warning"></span> Warnings</p>
+    <div id="chart"></div>
+  </section>
+
+  <section class="card">
+    <h2>Findings by code</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Code</th><th>Meaning</th><th class="number">Latest run</th><th class="number">All runs shown</th></tr></thead>
+      <tbody id="codes"></tbody>
+    </table></div>
+  </section>
+
+  <section class="card">
+    <h2>Runs</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Started</th><th>Label</th><th>Command</th><th>Result</th><th class="number">Files</th><th class="number">Errors</th><th class="number">Warnings</th><th class="number">Time</th></tr></thead>
+      <tbody id="runs"></tbody>
+    </table></div>
+  </section>
+
+  <section class="card" id="detail" hidden tabindex="-1">
+    <h2 id="detail-title"></h2>
+    <p id="detail-note"></p>
+    <div class="scroll"><table>
+      <thead><tr><th>Location</th><th>Code</th><th>Message</th></tr></thead>
+      <tbody id="findings"></tbody>
+    </table></div>
+  </section>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+<noscript>This page needs JavaScript. The same data is at <a href="/api/v1/runs">/api/v1/runs</a>.</noscript>
+</body>
+</html>

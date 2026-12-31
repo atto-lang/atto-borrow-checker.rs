@@ -1,0 +1,7 @@
+# Inventory only, not a registration. The server is atto-tooling-mcp, which
+# runs this program; see mcp/README.md.
+schema_version = "1"
+status = "experimental"
+
+[mcp]
+name = "atto-borrow-check"
