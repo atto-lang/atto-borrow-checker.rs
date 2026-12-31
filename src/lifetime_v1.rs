@@ -58,7 +58,7 @@ struct Loan {
 
 /// All identities are trusted compiler-generated owner/loan IDs. The model
 /// rejects reuse across nested scopes so old SSA references cannot resurrect.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Lifetimes {
     scopes: Vec<Scope>,
     binders: BTreeMap<String, usize>,
@@ -327,6 +327,44 @@ impl Lifetimes {
             Err(Error::SuspendWithLiveLoan)
         }
     }
+    /// Verify a terminal failure edge without changing its ordinary
+    /// continuation. The source trace supplies reverse evaluation order.
+    /// Incoming external owners remain registered; only their call-local
+    /// loans may be ended. Omitted or duplicated active rights are invalid.
+    pub(crate) fn verify_terminal_cleanup(
+        &self,
+        loans: impl Iterator<Item = LoanId>,
+        mut owners: impl Iterator<Item = OwnerId>,
+        retained: &BTreeSet<OwnerId>,
+    ) -> Result<(), Error> {
+        let mut failed = self.clone();
+        for loan in loans {
+            failed.end_borrow(loan)?;
+        }
+        let expected = self
+            .scopes
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.owners.iter().rev())
+            .filter(|owner| self.owners.contains_key(owner) && !retained.contains(owner));
+        for &owner in expected {
+            if owners.next() != Some(owner) {
+                return Err(Error::CannotDropBorrowedOwner);
+            }
+            failed.drop_owner(owner)?;
+        }
+        if owners.next().is_some() {
+            return Err(Error::UnknownOwner);
+        }
+        if !failed.loans.is_empty() {
+            return Err(Error::LiveLoanAtExit);
+        }
+        if failed.owners.keys().copied().collect::<BTreeSet<_>>() != *retained {
+            return Err(Error::CannotDropBorrowedOwner);
+        }
+        Ok(())
+    }
+
     pub fn drop_owner(&mut self, owner: OwnerId) -> Result<(), Error> {
         let state = self.owners.get(&owner).ok_or(Error::UnknownOwner)?;
         if state.exclusive || state.shared != 0 {
