@@ -2,6 +2,7 @@
 //! read-selector profile and deferred calls on borrowed parameters.
 //! This checks information erased by the ownership graph. A clean result
 //! still requires a typed MIR comparison. An unsupported shape is never a pass.
+mod fields;
 use super::{tokenize, Token, TokenKind};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,6 +14,11 @@ pub enum Error {
     Escape,
     Deferred,
     Moved,
+    BareMut,
+    MissingLoan,
+    Conflict,
+    ReadonlyField,
+    Consumed,
 }
 
 impl Error {
@@ -24,6 +30,11 @@ impl Error {
             Self::Escape => "E_LIFETIME_ESCAPE",
             Self::Deferred => "E_BORROWED_SUSPENDING_CALL",
             Self::Moved => "E_USE_AFTER_MOVE_OR_DROP",
+            Self::BareMut => "E_CALLSITE_MUT_REQUIRES_BORROW",
+            Self::MissingLoan => "E_BORROW_MUT_REQUIRED",
+            Self::Conflict => "E_BORROW",
+            Self::Consumed => "E_MOVED",
+            Self::ReadonlyField => "E_MUTABILITY",
         }
     }
 }
@@ -426,11 +437,15 @@ fn deferred(input: &mut Input<'_>, class: &str, fields: &BTreeSet<&str>) -> Chec
 /// direct selector in the admitted language fragment. Caller ownership is
 /// checked separately via the MIR verifier, even on success here.
 pub fn verify(source: &str) -> Check<()> {
-    if !source.is_ascii() || source.contains(['"', '\'', '`']) {
+    if !source.is_ascii() {
         return Err(Unsupported);
     }
     let (tokens, findings) = tokenize(source).ok_or(Unsupported)?;
-    if !findings.is_empty() {
+    if !findings.is_empty()
+        || tokens
+            .iter()
+            .any(|t| matches!(t.kind, TokenKind::Literal(_)))
+    {
         return Err(Unsupported);
     }
     // Comments disappear from the token list. Check the physical byte
@@ -459,6 +474,12 @@ pub fn verify(source: &str) -> Check<()> {
         input.need("namespace")?;
         input.id()?;
         input.need(";")?;
+    }
+    if matches!(input.0, [d, c, _, a, p, l, ..]
+        if d.word() == Some("define") && c.word() == Some("class")
+        && a.word() == Some("as") && p.word() == Some("pub") && l.word() == Some("let"))
+    {
+        return fields::verify(&mut input);
     }
     input.need("define")?;
     input.need("class")?;
