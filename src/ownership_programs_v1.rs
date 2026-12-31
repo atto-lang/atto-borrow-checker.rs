@@ -1,0 +1,463 @@
+//! Shared ownership programs: one expected verdict per case, spelled for each
+//! compiler, so that every `atto-source.*` borrow checker answers the same
+//! questions.
+//!
+//! `conformance/ownership-programs-v1/programs.json` holds the cases. The body
+//! of `main` is written once with placeholders such as `<<take c>>`; a dialect
+//! says how one compiler spells each of them, and `null` where it has no
+//! spelling. [`render`] writes the programs, the compiler exports an
+//! `atto-borrow-backend-report-v1` report for them, and [`judge`] compares.
+//!
+//! The expected verdicts are written by hand. A compiler passes on its own
+//! verdict; an exported graph is a second, separate check of the same case.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::conformance_v1::{
+    code_conforms, code_info, verdict_for_mir_with, BackendRecord, CodeClass, EngineMode,
+};
+use crate::verdict_cache_v1::sha256;
+use crate::wire_v1::{Fields, Json, WireError};
+
+pub const SCHEMA: &str = "atto-ownership-programs-v1";
+/// Placeholders that a case may use, sorted, with their operand count.
+const SPELLINGS: &[(&str, usize)] = &[
+    ("lend", 1),
+    ("lend_mut", 1),
+    ("loan", 2),
+    ("loan_mut", 2),
+    ("take", 1),
+];
+
+pub struct Case {
+    pub id: String,
+    pub title: String,
+    /// `None` when the program is valid, else the canonical diagnostic.
+    pub diagnostic: Option<String>,
+    pub main: Vec<String>,
+}
+
+/// How one compiler writes the operations and the helper functions.
+pub struct Dialect {
+    pub status: String,
+    spell: BTreeMap<String, Option<String>>,
+    helpers: BTreeMap<String, Option<String>>,
+    /// Cases this compiler is known to get wrong, with the reason.
+    pub known: BTreeMap<String, String>,
+}
+
+pub struct Programs {
+    prelude: Vec<String>,
+    pub dialects: BTreeMap<String, Dialect>,
+    pub cases: Vec<Case>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rendered {
+    Source(String),
+    /// The dialect cannot write this case; the text names what is missing.
+    Gap(String),
+}
+
+fn wire(at: &str, message: impl Into<String>) -> WireError {
+    return WireError {
+        message: message.into(),
+        at: at.to_string(),
+    };
+}
+
+fn strings(values: &[Json], at: &str) -> Result<Vec<String>, WireError> {
+    return values
+        .iter()
+        .map(|value| match value {
+            Json::Str(text) => Ok(text.clone()),
+            _ => Err(wire(at, "expected strings")),
+        })
+        .collect();
+}
+
+fn table(value: &Json, at: &str) -> Result<BTreeMap<String, Option<String>>, WireError> {
+    let Json::Obj(entries) = value else {
+        return Err(wire(at, "expected an object"));
+    };
+    return entries
+        .iter()
+        .map(|(key, value)| match value {
+            Json::Null => Ok((key.clone(), None)),
+            Json::Str(text) => Ok((key.clone(), Some(text.clone()))),
+            _ => Err(wire(at, format!("{key}: expected a string or null"))),
+        })
+        .collect();
+}
+
+/// A file name on every host: lowercase letters, digits and hyphens.
+fn plain_id(id: &str) -> bool {
+    return !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+}
+
+/// Decode and validate the corpus. Every dialect must name every spelling and
+/// every helper, so that a gap is always a decision and never an omission.
+pub fn decode(value: &Json) -> Result<Programs, WireError> {
+    let mut f = Fields::of(value, "")?;
+    if f.str("schema")? != SCHEMA {
+        return Err(wire("schema", format!("expected schema {SCHEMA}")));
+    }
+    let prelude = strings(f.arr("prelude")?, "prelude")?;
+    let mut cases = Vec::new();
+    let mut ids = BTreeSet::new();
+    for (index, value) in f.arr("cases")?.iter().enumerate() {
+        let at = format!("cases[{index}]");
+        let mut c = Fields::of(value, &at)?;
+        let id = c.str("id")?.to_string();
+        if !plain_id(&id) || !ids.insert(id.clone()) {
+            return Err(wire(&at, format!("bad or repeated case id {id:?}")));
+        }
+        let title = c.str("title")?.to_string();
+        let expected = c.str("expected")?;
+        let diagnostic = c.opt_str("diagnostic")?.map(str::to_string);
+        let semantic = diagnostic
+            .as_deref()
+            .is_some_and(|code| code_info(code).is_some_and(|i| i.class == CodeClass::Semantic));
+        if !matches!(
+            (expected, diagnostic.is_some(), semantic),
+            ("accept", false, _) | ("reject", true, true)
+        ) {
+            return Err(wire(
+                &at,
+                "accept carries no diagnostic; reject needs a canonical ownership code",
+            ));
+        }
+        let main = strings(c.arr("main")?, &at)?;
+        c.finish()?;
+        cases.push(Case {
+            id,
+            title,
+            diagnostic,
+            main,
+        });
+    }
+    let Json::Obj(entries) = f.req("dialects")? else {
+        return Err(wire("dialects", "expected an object"));
+    };
+    let mut dialects = BTreeMap::new();
+    for (name, value) in entries {
+        let at = format!("dialects.{name}");
+        let mut d = Fields::of(value, &at)?;
+        let status = d.str("status")?.to_string();
+        let spell = table(d.req("spell")?, &at)?;
+        let helpers = table(d.req("helpers")?, &at)?;
+        let mut known = BTreeMap::new();
+        if let Some(value) = d.opt("known") {
+            for (id, reason) in table(value, &at)? {
+                let reason = reason.ok_or_else(|| wire(&at, "a known failure needs a reason"))?;
+                if !ids.contains(&id) {
+                    return Err(wire(&at, format!("known failure of unknown case {id:?}")));
+                }
+                known.insert(id, reason);
+            }
+        }
+        d.finish()?;
+        if !spell
+            .keys()
+            .map(String::as_str)
+            .eq(SPELLINGS.iter().map(|(name, _)| *name))
+        {
+            return Err(wire(&at, "spell must list exactly the known operations"));
+        }
+        let dialect = Dialect {
+            status,
+            spell,
+            helpers,
+            known,
+        };
+        dialects.insert(name.clone(), dialect);
+    }
+    f.finish()?;
+    let mut helper_sets = dialects.values().map(|d| d.helpers.keys());
+    if let Some(first) = helper_sets.next() {
+        let first: Vec<&String> = first.collect();
+        if helper_sets.any(|other| !other.eq(first.iter().copied())) {
+            return Err(wire("dialects", "every dialect must list the same helpers"));
+        }
+    }
+    let programs = Programs {
+        prelude,
+        dialects,
+        cases,
+    };
+    for name in programs.dialects.keys() {
+        for case in &programs.cases {
+            render(&programs, name, case)?;
+        }
+    }
+    return Ok(programs);
+}
+
+/// `helper(` as a whole word.
+fn calls(text: &str, helper: &str) -> bool {
+    return text.match_indices(helper).any(|(at, _)| {
+        let before = text[..at].bytes().next_back();
+        let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        !before.is_some_and(word) && text[at + helper.len()..].starts_with('(')
+    });
+}
+
+/// Write one case for one dialect.
+pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendered, WireError> {
+    let d = programs
+        .dialects
+        .get(dialect)
+        .ok_or_else(|| wire("dialects", format!("unknown dialect {dialect:?}")))?;
+    let mut missing = BTreeSet::new();
+    let mut body = String::new();
+    for line in &case.main {
+        let mut rest = line.as_str();
+        body.push_str("  ");
+        while let Some(start) = rest.find("<<") {
+            let end = rest[start..]
+                .find(">>")
+                .ok_or_else(|| wire(&case.id, "placeholder is not closed"))?;
+            body.push_str(&rest[..start]);
+            let mut words = rest[start + 2..start + end].split(' ');
+            let operation = words.next().unwrap_or_default();
+            let operands: Vec<&str> = words.collect();
+            if !SPELLINGS.contains(&(operation, operands.len())) {
+                return Err(wire(&case.id, format!("bad placeholder {operation:?}")));
+            }
+            match &d.spell[operation] {
+                None => {
+                    missing.insert(operation.to_string());
+                }
+                Some(text) => {
+                    let mut text = text.clone();
+                    for (index, operand) in operands.iter().enumerate() {
+                        text = text.replace(&format!("${}", index + 1), operand);
+                    }
+                    body.push_str(&text);
+                }
+            }
+            rest = &rest[start + end + 2..];
+        }
+        body.push_str(rest);
+        body.push('\n');
+    }
+    let source = case.main.join("\n");
+    let mut out = programs.prelude.join("\n") + "\n";
+    for (name, text) in &d.helpers {
+        if calls(&source, name) {
+            match text {
+                None => {
+                    missing.insert(format!("{name}()"));
+                }
+                Some(text) => {
+                    out.push_str(text);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    if !missing.is_empty() {
+        let missing: Vec<String> = missing.into_iter().collect();
+        return Ok(Rendered::Gap(missing.join(", ")));
+    }
+    out.push_str("pub fnc main(): int {\n");
+    out.push_str(&body);
+    out.push_str("}\n");
+    return Ok(Rendered::Source(out));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Outcome {
+    /// Right verdict and code; the exported graph gives the same answer.
+    Pass,
+    /// Right verdict and code, but no graph was exported to confirm it.
+    PassWithoutGraph,
+    /// The dialect has no spelling for an operation in this case.
+    Gap,
+    /// Listed under `known` and still wrong.
+    KnownFailure,
+    /// Listed under `known` but now right: remove the entry.
+    KnownFailureFixed,
+    WrongVerdict,
+    WrongCode,
+    /// The compiler is right but its exported graph says otherwise.
+    GraphDisagrees,
+    /// Rejected before ownership analysis, or a helper was rejected.
+    NotAnalysed,
+    /// The report has no record of `main` for this case.
+    Missing,
+}
+
+impl Outcome {
+    pub fn name(self) -> &'static str {
+        return match self {
+            Outcome::Pass => "PASS",
+            Outcome::PassWithoutGraph => "PASS_WITHOUT_GRAPH",
+            Outcome::Gap => "GAP",
+            Outcome::KnownFailure => "KNOWN_FAILURE",
+            Outcome::KnownFailureFixed => "KNOWN_FAILURE_FIXED",
+            Outcome::WrongVerdict => "WRONG_VERDICT",
+            Outcome::WrongCode => "WRONG_CODE",
+            Outcome::GraphDisagrees => "GRAPH_DISAGREES",
+            Outcome::NotAnalysed => "NOT_ANALYSED",
+            Outcome::Missing => "MISSING",
+        };
+    }
+
+    pub fn fails(self, require_graphs: bool) -> bool {
+        return match self {
+            Outcome::Pass | Outcome::Gap | Outcome::KnownFailure => false,
+            Outcome::PassWithoutGraph => require_graphs,
+            _ => true,
+        };
+    }
+}
+
+pub struct Finding {
+    pub case: String,
+    pub outcome: Outcome,
+    pub detail: String,
+}
+
+/// The case a report line belongs to: the file name without its extension.
+fn case_of(source_path: &str) -> &str {
+    let file = source_path.rsplit(['/', '\\']).next().unwrap_or_default();
+    return file.strip_suffix(".atto").unwrap_or(file);
+}
+
+/// Compare one compiler's report with the expected verdicts.
+///
+/// `Err` means the report is not evidence for this corpus: another compiler,
+/// an unknown or repeated record, or a graph of other source bytes.
+pub fn judge(
+    programs: &Programs,
+    dialect: &str,
+    records: &[BackendRecord],
+    mode: EngineMode,
+) -> Result<Vec<Finding>, WireError> {
+    let mut sources = BTreeMap::new();
+    for case in &programs.cases {
+        sources.insert(case.id.as_str(), render(programs, dialect, case)?);
+    }
+    let mut by_case: BTreeMap<&str, BTreeMap<&str, &BackendRecord>> = BTreeMap::new();
+    let mut commit: Option<&str> = None;
+    for record in records {
+        let id = case_of(&record.source_path);
+        if record.backend != dialect {
+            let message = format!("report of {:?}, expected {dialect:?}", record.backend);
+            return Err(wire(id, message));
+        }
+        if *commit.get_or_insert(&record.compiler_git_sha) != record.compiler_git_sha {
+            return Err(wire(id, "report mixes compiler commits"));
+        }
+        let Some(Rendered::Source(source)) = sources.get(id) else {
+            return Err(wire(id, "not a program of this dialect"));
+        };
+        if let Ok(mir) = &record.mir {
+            let digest: String = sha256(source.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            if !mir
+                .function
+                .producer
+                .source_sha256
+                .eq_ignore_ascii_case(&digest)
+            {
+                return Err(wire(id, "the graph was exported from other source bytes"));
+            }
+        }
+        if by_case
+            .entry(id)
+            .or_default()
+            .insert(&record.function, record)
+            .is_some()
+        {
+            return Err(wire(id, format!("repeated function {:?}", record.function)));
+        }
+    }
+    let known = &programs.dialects[dialect].known;
+    return Ok(programs
+        .cases
+        .iter()
+        .map(|case| {
+            let (mut outcome, mut detail) = match &sources[case.id.as_str()] {
+                Rendered::Gap(missing) => (Outcome::Gap, format!("no spelling for {missing}")),
+                Rendered::Source(_) => judge_case(case, by_case.get(case.id.as_str()), mode),
+            };
+            if let Some(reason) = known.get(&case.id) {
+                if matches!(outcome, Outcome::Pass | Outcome::PassWithoutGraph) {
+                    outcome = Outcome::KnownFailureFixed;
+                    detail = format!("remove the known failure: {reason}");
+                } else if matches!(
+                    outcome,
+                    Outcome::WrongVerdict | Outcome::WrongCode | Outcome::NotAnalysed
+                ) {
+                    outcome = Outcome::KnownFailure;
+                    detail = format!("{reason} ({detail})");
+                }
+            }
+            Finding {
+                case: case.id.clone(),
+                outcome,
+                detail,
+            }
+        })
+        .collect());
+}
+
+fn judge_case(
+    case: &Case,
+    functions: Option<&BTreeMap<&str, &BackendRecord>>,
+    mode: EngineMode,
+) -> (Outcome, String) {
+    let shown = |code: Option<&str>| code.unwrap_or("accept").to_string();
+    let Some(functions) = functions else {
+        return (Outcome::Missing, "no record".to_string());
+    };
+    for (name, record) in functions {
+        if *name != "main" && !record.local.accept {
+            let code = shown(record.local.code.as_deref());
+            return (Outcome::NotAnalysed, format!("{name}: {code}"));
+        }
+    }
+    let Some(main) = functions.get("main") else {
+        return (Outcome::Missing, "no record of main".to_string());
+    };
+    let expected = case.diagnostic.as_deref();
+    let local = main.local.code.as_deref();
+    let detail = format!("expected {}, got {}", shown(expected), shown(local));
+    match (local, expected) {
+        (None, None) => {}
+        (Some(local), Some(expected)) if code_conforms(local, expected) => {}
+        (Some(_), Some(_)) => return (Outcome::WrongCode, detail),
+        _ => return (Outcome::WrongVerdict, detail),
+    }
+    let mut unconfirmed = String::new();
+    for (name, record) in functions {
+        let expected = if *name == "main" { expected } else { None };
+        match &record.mir {
+            Err(reason) => unconfirmed = format!("{name}: {reason}"),
+            Ok(mir) => {
+                let (verdict, _) = verdict_for_mir_with(mir, mode);
+                if verdict.code() != expected {
+                    let detail = format!(
+                        "{name}: expected {}, graph gives {}",
+                        shown(expected),
+                        shown(verdict.code())
+                    );
+                    return (Outcome::GraphDisagrees, detail);
+                }
+            }
+        }
+    }
+    if !unconfirmed.is_empty() {
+        return (Outcome::PassWithoutGraph, unconfirmed);
+    }
+    return (Outcome::Pass, String::new());
+}

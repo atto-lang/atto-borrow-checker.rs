@@ -1,0 +1,287 @@
+//! The shared ownership programs: corpus shape, rendering, and every outcome
+//! of the comparison. These are host tests; they run no compiler.
+
+use std::collections::BTreeMap;
+
+use atto_borrow_checker::conformance_v1::{
+    code_conforms, is_ownership_code, BackendRecord, EngineMode, LocalVerdict, BACKENDS,
+};
+use atto_borrow_checker::mir_v1::Producer;
+use atto_borrow_checker::ownership_programs_v1::{
+    decode, judge, render, Outcome, Programs, Rendered,
+};
+use atto_borrow_checker::source_ownership_v1::{BORROW, BORROW_MUT_REQUIRED, MOVED};
+use atto_borrow_checker::source_precheck_v1::{check_source, Severity};
+use atto_borrow_checker::verdict_cache_v1::sha256;
+use atto_borrow_checker::wire_v1::{decode_mir, encode_mir, mir_from_program, parse_json, WireMir};
+use atto_borrow_checker::{Block, Op, Program, Traits};
+
+const CORPUS: &str = include_str!("../conformance/ownership-programs-v1/programs.json");
+const MODE: EngineMode = EngineMode::Hybrid;
+
+fn corpus() -> Programs {
+    return decode(&parse_json(CORPUS).unwrap()).unwrap();
+}
+
+fn source(programs: &Programs, dialect: &str, id: &str) -> String {
+    let case = programs.cases.iter().find(|case| case.id == id).unwrap();
+    match render(programs, dialect, case).unwrap() {
+        Rendered::Source(source) => return source,
+        Rendered::Gap(missing) => panic!("{dialect} cannot write {id}: {missing}"),
+    }
+}
+
+/// `new`, then an optional move, then an optional use of the moved owner.
+fn graph(source: &str, moved: bool, used: bool) -> WireMir {
+    let traits = Traits {
+        is_copy: false,
+        is_send: false,
+    };
+    let mut operations = vec![Op::Init { owner: 1, traits }];
+    if moved {
+        operations.push(Op::Move { from: 1, into: 2 });
+    }
+    if used {
+        operations.push(Op::Read { owner: 1 });
+    }
+    operations.push(Op::Return);
+    let program = Program {
+        entry: 0,
+        blocks: vec![Block {
+            id: 0,
+            operations,
+            successors: vec![],
+        }],
+    };
+    let digest: String = sha256(source.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let producer = Producer {
+        compiler_git_sha: "a".repeat(40),
+        source_sha256: digest,
+        source_unit_id: 1,
+        function_id: 1,
+    };
+    return decode_mir(&encode_mir(&mir_from_program(&program, producer)), "").unwrap();
+}
+
+fn record(id: &str, function: &str, code: Option<&str>, mir: Option<WireMir>) -> BackendRecord {
+    return BackendRecord {
+        backend: "java".into(),
+        compiler_git_sha: "a".repeat(40),
+        source_path: format!("out/java/{id}.atto"),
+        case: None,
+        function: function.into(),
+        local: LocalVerdict {
+            accept: code.is_none(),
+            code: code.map(str::to_string),
+        },
+        mir: mir.ok_or_else(|| "not exported".to_string()),
+    };
+}
+
+fn outcomes(programs: &Programs, records: &[BackendRecord]) -> BTreeMap<String, Outcome> {
+    return judge(programs, "java", records, MODE)
+        .unwrap()
+        .into_iter()
+        .map(|finding| (finding.case, finding.outcome))
+        .collect();
+}
+
+#[test]
+fn the_corpus_is_balanced_and_names_real_compilers() {
+    let programs = corpus();
+    assert!(programs.cases.len() >= 41, "corpus shrank");
+    let rejects = programs
+        .cases
+        .iter()
+        .filter(|case| case.diagnostic.is_some())
+        .count();
+    assert!(rejects >= 21 && programs.cases.len() - rejects >= 20);
+    for case in &programs.cases {
+        let prefix = if case.diagnostic.is_some() {
+            "reject-"
+        } else {
+            "ok-"
+        };
+        assert!(case.id.starts_with(prefix), "{}", case.id);
+    }
+    for dialect in programs.dialects.keys() {
+        assert!(dialect == "spec" || BACKENDS.contains(&dialect.as_str()));
+    }
+    // Dropping coverage must be a visible edit here, not a side effect.
+    let gaps = |dialect: &str| {
+        programs
+            .cases
+            .iter()
+            .filter(|case| matches!(render(&programs, dialect, case), Ok(Rendered::Gap(_))))
+            .count()
+    };
+    assert_eq!(gaps("java"), 0);
+    assert_eq!(gaps("llvm"), 12);
+    assert_eq!(gaps("rs"), 16);
+}
+
+#[test]
+fn rendering_spells_operations_and_includes_only_the_helpers_in_use() {
+    let programs = corpus();
+    let llvm = source(&programs, "llvm", "reject-shared-then-exclusive");
+    assert!(llvm.contains("return mixed_rev(rt borrow c, rt mut borrow c);"));
+    assert!(llvm.contains("fnc mixed_rev("));
+    assert!(!llvm.contains("fnc mixed(") && !llvm.contains("fnc look("));
+    let rs = source(&programs, "rs", "ok-named-write-loan");
+    assert!(rs.contains("val w = borrow! mut c;"));
+    for dialect in programs.dialects.keys() {
+        for case in &programs.cases {
+            if let Rendered::Source(text) = render(&programs, dialect, case).unwrap() {
+                assert!(!text.contains("<<") && !text.contains('$'), "{text}");
+            }
+        }
+    }
+}
+
+/// The source rules see one file and stay silent when unsure, so silence on a
+/// rejected program is fine. A finding must agree with the expected answer.
+#[test]
+fn the_source_rules_never_contradict_the_expected_verdicts() {
+    let programs = corpus();
+    let mut confirmed = 0;
+    for case in &programs.cases {
+        let Rendered::Source(text) = render(&programs, "spec", case).unwrap() else {
+            continue;
+        };
+        for finding in check_source(&text).unwrap() {
+            if finding.severity != Severity::Error {
+                continue;
+            }
+            let expected = case.diagnostic.as_deref().unwrap_or_else(|| {
+                panic!("{}: {} on a valid program", case.id, finding.code);
+            });
+            assert!(code_conforms(&finding.code, expected), "{}", case.id);
+            confirmed += 1;
+        }
+    }
+    assert!(confirmed >= 5, "only {confirmed} findings");
+}
+
+/// A compiler that uses the source rules' code for a missing `borrow!` must be
+/// compared, not filed as an error that has nothing to do with ownership.
+#[test]
+fn the_registry_knows_the_ownership_codes_of_the_source_rules() {
+    for code in [BORROW, BORROW_MUT_REQUIRED, MOVED] {
+        assert!(is_ownership_code(code), "{code}");
+    }
+    assert!(code_conforms(BORROW_MUT_REQUIRED, "E_MUT_LOAN_REQUIRED"));
+    assert!(!code_conforms(BORROW_MUT_REQUIRED, "E_BORROW_CONFLICT"));
+}
+
+#[test]
+fn verdicts_codes_and_graphs_are_compared_separately() {
+    let programs = corpus();
+    let moved = "reject-read-after-move";
+    let text = source(&programs, "java", moved);
+    let bad = || Some(graph(&text, true, true));
+    let good = || Some(graph(&text, true, false));
+    for (code, mir, expected) in [
+        (Some("E_MOVED"), bad(), Outcome::Pass),
+        (Some("E_MOVED"), None, Outcome::PassWithoutGraph),
+        (Some("E_MOVED"), good(), Outcome::GraphDisagrees),
+        (Some("E_BORROW"), bad(), Outcome::WrongCode),
+        (None, bad(), Outcome::WrongVerdict),
+    ] {
+        let found = outcomes(&programs, &[record(moved, "main", code, mir)]);
+        assert_eq!(found[moved], expected, "{code:?}");
+        assert_eq!(found["ok-move"], Outcome::Missing);
+    }
+    let ok = "ok-move";
+    let found = outcomes(&programs, &[record(ok, "main", Some("E_MOVED"), None)]);
+    assert_eq!(found[ok], Outcome::WrongVerdict);
+}
+
+#[test]
+fn a_program_that_was_not_analysed_is_a_failure() {
+    let programs = corpus();
+    let id = "reject-loan-after-move";
+    let early = [record(id, "<module>", Some("E_SYNTAX"), None)];
+    assert_eq!(outcomes(&programs, &early)[id], Outcome::NotAnalysed);
+    // A rejected helper must not pass for the expected rejection of `main`.
+    let helper = [
+        record(id, "look", Some("E_MOVED"), None),
+        record(id, "main", Some("E_MOVED"), None),
+    ];
+    assert_eq!(outcomes(&programs, &helper)[id], Outcome::NotAnalysed);
+    let without_main = [record(id, "look", None, None)];
+    assert_eq!(outcomes(&programs, &without_main)[id], Outcome::Missing);
+}
+
+#[test]
+fn a_known_failure_must_be_removed_once_it_is_fixed() {
+    let id = "ok-move";
+    let with_known = CORPUS.replacen(
+        "\"dialects\": {\n",
+        &format!("\"dialects\": {{\n    \"js\": {{\"status\": \"test\", \"known\": {{\"{id}\": \"why\"}},"),
+        1,
+    );
+    // The rest of the new dialect is a copy of the first one.
+    let start = CORPUS.find("\"spell\"").unwrap();
+    let end = CORPUS[start..].find("\n    },").unwrap() + start;
+    let head = with_known.find("\"why\"},").unwrap() + "\"why\"},".len();
+    let text = format!(
+        "{}{}\n    }},\n{}",
+        &with_known[..head],
+        &CORPUS[start..end],
+        &with_known[head..]
+    );
+    let programs = decode(&parse_json(&text).unwrap()).unwrap();
+    let outcome = |code: Option<&str>| {
+        let mut record = record(id, "main", code, None);
+        record.backend = "js".into();
+        let findings = judge(&programs, "js", &[record], MODE).unwrap();
+        return findings.iter().find(|f| f.case == id).unwrap().outcome;
+    };
+    assert_eq!(outcome(Some("E_MOVED")), Outcome::KnownFailure);
+    assert_eq!(outcome(None), Outcome::KnownFailureFixed);
+    assert!(!Outcome::KnownFailure.fails(true));
+    assert!(Outcome::KnownFailureFixed.fails(false));
+}
+
+#[test]
+fn a_report_that_is_not_about_this_corpus_is_refused() {
+    let programs = corpus();
+    let refused = |records: &[BackendRecord]| {
+        return judge(&programs, "java", records, MODE)
+            .err()
+            .expect("must be refused")
+            .message;
+    };
+    let ok = record("ok-move", "main", None, None);
+    assert!(refused(&[ok.clone(), ok.clone()]).contains("repeated"));
+    assert!(refused(&[record("ok-other", "main", None, None)]).contains("not a program"));
+    let mut other = ok.clone();
+    other.backend = "llvm".into();
+    assert!(refused(&[other]).contains("expected \"java\""));
+    let mut commit = record("ok-move-chain", "main", None, None);
+    commit.compiler_git_sha = "b".repeat(40);
+    assert!(refused(&[ok, commit]).contains("mixes"));
+    let stale = Some(graph("other bytes", true, false));
+    assert!(refused(&[record("ok-move", "main", None, stale)]).contains("other source bytes"));
+}
+
+#[test]
+fn a_corpus_with_a_silent_omission_is_refused() {
+    for (from, to) in [
+        ("\"lend\": \"rt borrow $1\",", ""),
+        (
+            "\"diagnostic\": \"E_BORROW_CONFLICT\"",
+            "\"diagnostic\": \"E_TYPE\"",
+        ),
+        ("<<take c>>", "<<steal c>>"),
+        ("\"id\": \"ok-move\"", "\"id\": \"../ok-move\""),
+        ("\"id\": \"ok-move\"", "\"id\": \"ok-move-chain\""),
+    ] {
+        let text = CORPUS.replacen(from, to, 1);
+        assert_ne!(text, CORPUS, "{from}");
+        assert!(decode(&parse_json(&text).unwrap()).is_err(), "{from}");
+    }
+}
