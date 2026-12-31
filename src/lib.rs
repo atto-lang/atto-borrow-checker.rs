@@ -1054,14 +1054,14 @@ fn apply(state: &mut State, op: &Op, block: BlockId, index: usize) -> Result<(),
 /// An independently validated, immutable typed compiler IR is required before
 /// invoking this API. Unproven syntax or effects must fail closed in the frontend.
 pub fn verify(program: &Program) -> Result<Proof, Diagnostic> {
-    verify_internal(program, None, false)
+    verify_internal(program, None, Profile::Local)
 }
 
 /// Strict paired-settlement profile for channel/actor send adapters.
 /// Legacy direct-send and ticket-only settlement events are not admitted.
 /// This verifies ownership events, not source completeness or runtime ABI.
 pub fn verify_paired_sends_v1(program: &Program) -> Result<Proof, Diagnostic> {
-    verify_internal(program, None, true)
+    verify_internal(program, None, Profile::Paired)
 }
 
 /// An opt-in observation hook integrated into the canonical verification loop.
@@ -1075,13 +1075,20 @@ pub fn verify_with_shadow_v0(
     program: &Program,
     sink: &mut dyn FnMut(ShadowEventV0) -> Result<(), Diagnostic>,
 ) -> Result<Proof, Diagnostic> {
-    verify_internal(program, Some(sink), false)
+    verify_internal(program, Some(sink), Profile::Local)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Profile {
+    Local,
+    Paired,
+    MobileTask,
 }
 
 fn verify_internal(
     program: &Program,
     sink: Option<&mut dyn FnMut(ShadowEventV0) -> Result<(), Diagnostic>>,
-    require_paired_sends: bool,
+    profile: Profile,
 ) -> Result<Proof, Diagnostic> {
     let structural = |code| Diagnostic::at(code, program.entry, 0);
     if program.blocks.is_empty() || program.blocks.len() > MAX_BLOCKS {
@@ -1131,7 +1138,7 @@ fn verify_internal(
     for block in blocks.values() {
         for (index, op) in block.operations.iter().enumerate() {
             // Check the complete bounded inventory, not just the executed path.
-            if require_paired_sends
+            if profile != Profile::Local
                 && matches!(
                     op,
                     Op::ActorSendCommit { .. }
@@ -1321,6 +1328,17 @@ fn verify_internal(
         let block = blocks[&id];
         for (index, op) in block.operations.iter().enumerate() {
             apply(&mut state, op, id, index)?;
+            if profile == Profile::MobileTask && matches!(op, Op::Suspend) {
+                // Even an owner only needed for cancellation cleanup travels
+                // with the frame. The actor and its heap identity stay fixed.
+                if state.live.values().any(|owner| !owner.traits.is_send) {
+                    return Err(Diagnostic::at("E_TASK_RESUME_SEND", id, index));
+                }
+                // A pin alone supplies no continuation address guarantee.
+                if state.live.values().any(|owner| owner.pinned) {
+                    return Err(Diagnostic::at("E_TASK_RESUME_PIN", id, index));
+                }
+            }
             if let Some(events) = staged_events.as_mut() {
                 if events.len() >= MAX_SHADOW_EVENTS_V0 {
                     return Err(Diagnostic::at("E_SHADOW_EVENT_BUDGET", id, index));

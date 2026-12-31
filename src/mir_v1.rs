@@ -5,6 +5,7 @@
 //! not an independent authentication of the source compiler or its emitted code.
 
 use std::collections::BTreeSet;
+pub mod concurrency;
 
 use crate::{verify, verify_with_shadow_v0, Block, Diagnostic, Op, Program, Proof, ShadowEventV0};
 
@@ -259,6 +260,28 @@ pub fn verify_mir_wait_census_v1(
     census: &WaitCensus,
     resolver: &mut dyn WaitEvidenceResolver,
 ) -> Result<Proof, WaitCensusError> {
+    verify_wait_profile(function, census, resolver, crate::Profile::Paired)
+}
+
+/// For a task whose suspended frame may resume or be destroyed on another
+/// worker. The adapter must derive transitive Send for every owner (including
+/// destructors) and expose all frame state. No cross-actor transfer, native
+/// thread creation or shared-reference authority is granted by this proof.
+/// Compose actor sends with the separate transfer evidence gate.
+pub fn verify_mobile_task_v1(
+    function: &MirFunction,
+    census: &WaitCensus,
+    resolver: &mut dyn WaitEvidenceResolver,
+) -> Result<Proof, WaitCensusError> {
+    verify_wait_profile(function, census, resolver, crate::Profile::MobileTask)
+}
+
+fn verify_wait_profile(
+    function: &MirFunction,
+    census: &WaitCensus,
+    resolver: &mut dyn WaitEvidenceResolver,
+    profile: crate::Profile,
+) -> Result<Proof, WaitCensusError> {
     use std::collections::BTreeMap;
 
     if census.sites.is_empty() || census.sites.len() > MAX_MIR_OPERATIONS {
@@ -269,7 +292,9 @@ pub fn verify_mir_wait_census_v1(
     }
     // No resolver invocation until canonical structural and ownership checks
     // and the complete submitted effect inventory have passed.
-    let proof = verify_mir_paired_sends_v1(function).map_err(WaitCensusError::Canonical)?;
+    let program = validate_and_lower(function).map_err(WaitCensusError::Canonical)?;
+    let proof = crate::verify_internal(&program, None, profile)
+        .map_err(|error| WaitCensusError::Canonical(MirError::Unsafe(error)))?;
     let mut sites = BTreeMap::new();
     for site in &census.sites {
         if site.instruction_id == 0 || sites.insert(site.instruction_id, site).is_some() {
@@ -440,7 +465,6 @@ pub fn verify_mir_domain_transfers_v1(
     resolver: &mut dyn TransferEvidenceResolver,
 ) -> Result<Proof, TransferCensusError> {
     use std::collections::BTreeMap;
-
     if census.sites.len() > MAX_MIR_OPERATIONS {
         return Err(TransferCensusError::Invalid("E_TRANSFER_CENSUS_BUDGET"));
     }
@@ -548,7 +572,7 @@ mod domain_transfer_tests {
         }
     }
 
-    fn fixture() -> (MirFunction, TransferCensus) {
+    pub(super) fn fixture() -> (MirFunction, TransferCensus) {
         let producer = Producer {
             compiler_git_sha: "a".repeat(40),
             source_sha256: "b".repeat(64),
@@ -799,5 +823,140 @@ mod domain_transfer_tests {
             check(&function, &census),
             Err(TransferCensusError::Invalid("E_TRANSFER_OUTCOME_COVERAGE"))
         );
+    }
+}
+
+#[cfg(test)]
+mod mobile_tests {
+    use super::*;
+
+    struct Synthetic(bool);
+    impl WaitEvidenceResolver for Synthetic {
+        fn attest_complete(&mut self, _: &MirFunction, _: &WaitCensus) -> bool {
+            self.0 = true;
+            true
+        }
+    }
+
+    pub(super) fn frame(send: bool, middle: Op) -> (MirFunction, WaitCensus) {
+        let producer = Producer {
+            compiler_git_sha: "a".repeat(40),
+            source_sha256: "b".repeat(64),
+            source_unit_id: 1,
+            function_id: 2,
+        };
+        let mut census = WaitCensus {
+            producer: producer.clone(),
+            sites: vec![],
+        };
+        let mut blocks = vec![];
+        for (i, operation) in [
+            Op::Init {
+                owner: 1,
+                traits: crate::Traits {
+                    is_send: send,
+                    is_copy: false,
+                },
+            },
+            middle,
+            Op::Suspend,
+            Op::Return,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = i as u64 + 1;
+            census.sites.push(WaitSite {
+                block: id as u32,
+                ordinal: 0,
+                instruction_id: id,
+                source_node_id: id,
+                effect: if i == 2 {
+                    WaitEffect::MayWait
+                } else {
+                    WaitEffect::NoWait
+                },
+            });
+            blocks.push(MirBlock {
+                id: id as u32,
+                instructions: vec![Instruction {
+                    instruction_id: id,
+                    source_node_id: id,
+                    effect: expected_effect(&operation),
+                    operation,
+                }],
+                successors: if i == 3 { vec![] } else { vec![id as u32 + 1] },
+            });
+        }
+        (
+            MirFunction {
+                version: CONTRACT_VERSION.into(),
+                producer,
+                entry: 1,
+                expected_instruction_ids: vec![1, 2, 3, 4],
+                blocks,
+            },
+            census,
+        )
+    }
+
+    #[test]
+    fn worker_local_cleanup_cannot_travel_even_after_freeze() {
+        let (f, c) = frame(
+            false,
+            Op::Freeze {
+                from: 1,
+                into: 2,
+                deep_proven: true,
+            },
+        );
+        let mut r = Synthetic(false);
+        assert!(matches!(
+            verify_mobile_task_v1(&f, &c, &mut r),
+            Err(WaitCensusError::Canonical(MirError::Unsafe(Diagnostic {
+                code: "E_TASK_RESUME_SEND",
+                block: 3,
+                operation: 0
+            })))
+        ));
+        assert!(!r.0);
+        verify_mir_wait_census_v1(&f, &c, &mut r).unwrap();
+    }
+
+    #[test]
+    fn retired_local_or_live_send_can_resume() {
+        for (f, c) in [
+            frame(false, Op::Drop { owner: 1 }),
+            frame(
+                true,
+                Op::Freeze {
+                    from: 1,
+                    into: 2,
+                    deep_proven: true,
+                },
+            ),
+        ] {
+            let mut r = Synthetic(false);
+            verify_mobile_task_v1(&f, &c, &mut r).unwrap();
+            assert!(r.0);
+        }
+    }
+
+    #[test]
+    fn pinned_frame_needs_additional_evidence() {
+        let (f, c) = frame(
+            true,
+            Op::PinStorage {
+                owner: 1,
+                stable_address_proven: true,
+            },
+        );
+        assert!(matches!(
+            verify_mobile_task_v1(&f, &c, &mut Synthetic(false)),
+            Err(WaitCensusError::Canonical(MirError::Unsafe(Diagnostic {
+                code: "E_TASK_RESUME_PIN",
+                ..
+            })))
+        ));
     }
 }
