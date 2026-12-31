@@ -4,6 +4,11 @@ on:
     paths: ['src/**','tests/**','formal/**','Cargo.toml','Cargo.lock','.github/workflows/compiler-loan-ssa-diagnostic.yml']
 permissions:
   contents: read
+# A newer push to a branch or pull request replaces the older run. Runs on main are kept.
+concurrency:
+  group: compiler-loan-ssa-diagnostic-${{ contains(fromJSON('["push","pull_request"]'), github.event_name) && github.ref != 'refs/heads/main' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   diagnostic:
     runs-on: ubuntu-24.04
