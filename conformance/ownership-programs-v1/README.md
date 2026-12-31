@@ -53,11 +53,11 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
 | java | 26 | 15 | 0 | 0 |
-| llvm | 22 | 0 | 12 | 7 |
+| llvm | 29 | 0 | 12 | 0 |
 | rs | 23 | 2 | 16 | 0 |
 
-No compiler gave a wrong verdict on a case it can compile. The LLVM failures
-share one cause: a class owner cannot be declared inside a branch or a loop yet.
+No compiler gave a wrong verdict on a case it can compile. The llvm row needs
+atto-source.llvm#2724, which lets class owners live inside branches and loops.
 These numbers cover these programs only and are not proof of a complete checker.
 
 ## Left out on purpose

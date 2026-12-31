@@ -45,15 +45,6 @@
         "two": "fnc two(borrow mut C a, borrow mut C b): int { a.x = b.y; return a.x; }",
         "eat": null,
         "eat_and_look": null
-      },
-      "known": {
-        "ok-move-in-returning-branch": "a class owner cannot be declared inside a branch or a loop yet",
-        "ok-move-in-both-branches": "a class owner cannot be declared inside a branch or a loop yet",
-        "ok-owner-per-iteration": "a class owner cannot be declared inside a branch or a loop yet",
-        "reject-move-in-one-branch": "a class owner cannot be declared inside a branch or a loop yet",
-        "reject-move-in-both-branches": "a class owner cannot be declared inside a branch or a loop yet",
-        "reject-move-in-loop": "a class owner cannot be declared inside a branch or a loop yet",
-        "reject-move-then-continue": "a class owner cannot be declared inside a branch or a loop yet"
       }
     },
     "rs": {
