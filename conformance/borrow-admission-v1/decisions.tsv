@@ -1,0 +1,12 @@
+# What one owner allows in each loan state. Copy of contracts/borrow-admission-v1/decisions.tsv in atto-common-source; change both together.
+# state: reachable, or refused when no program can get there. The other columns are yes or no.
+readers	writer	live	state	lend_read	lend_write	move	drop	end_read	end_write
+0	no	yes	reachable	yes	yes	yes	yes	no	no
+1	no	yes	reachable	yes	no	no	no	yes	no
+2	no	yes	reachable	yes	no	no	no	yes	no
+0	yes	yes	reachable	no	no	no	no	no	yes
+0	no	no	reachable	no	no	no	no	no	no
+1	yes	yes	refused	no	no	no	no	no	no
+0	yes	no	refused	no	no	no	no	no	no
+1	no	no	refused	no	no	no	no	no	no
+1	yes	no	refused	no	no	no	no	no	no

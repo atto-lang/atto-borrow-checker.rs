@@ -77,6 +77,8 @@ V0 now also distinguishes actor-owned mailbox moves and Copy+Send snapshots from
 
 Each `atto-source.*` compiler keeps its own in-pass borrow checker; this crate is the reference that conformance runs compare them with. [`docs/CONFORMANCE_PLAN.md`](docs/CONFORMANCE_PLAN.md) defines three levels: L1 graph corpus with exact codes, L2 `.atto` source fixtures with family codes, and L3 re-verification of each backend's exported MIR. The `atto-borrow-conform` binary runs L1 and L3 over the formats in [`docs/WIRE_FORMAT_V1.md`](docs/WIRE_FORMAT_V1.md). The library still has no external dependencies.
 
+`tests/borrow_admission_v1.rs` compares the checker with the loan-state table that `stdlib/core/borrow_admission.atto` in [atto-common-source](https://github.com/atto-lang/atto-common-source) is also tested against.
+
 Related work: [AttoLang platform conformance](https://github.com/atto-lang/atto-platform-conformance) and [Rust static analysis](https://github.com/atto-lang/atto-static-analysis.rs).
 
 ## Checked-handle syntax/oracle candidate (draft)
