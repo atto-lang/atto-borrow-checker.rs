@@ -10,6 +10,7 @@
 //! Everything else is left to the compiler's own checker and to `verify-mir`,
 //! so silence here never means that a program is safe.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use crate::source_precheck_v1::{Finding, Severity, Token, TokenKind};
@@ -24,6 +25,25 @@ pub const BORROW_MUT_REQUIRED: &str = "E_BORROW_MUT_REQUIRED";
 pub const BORROW: &str = "E_BORROW";
 /// A binding is used after `take!` moved it.
 pub const MOVED: &str = "E_MOVED";
+
+/// The file nests too deeply to finish these rules in bounded time.
+pub const BUDGET: &str = "E_SOURCE_BUDGET";
+
+/// Steps for one file. Ordinary code needs a few per token.
+const MAX_STEPS: usize = 20_000_000;
+/// How far to look for the end of one type or declaration, in tokens.
+const LOOKAHEAD: usize = 256;
+
+/// Counts work, so that hostile nesting cannot make the rules quadratic.
+struct Work(Cell<usize>);
+
+impl Work {
+    /// Take `steps`; false once the file has used up its share.
+    fn spend(&self, steps: usize) -> bool {
+        self.0.set(self.0.get().saturating_sub(steps + 1));
+        self.0.get() > 0
+    }
+}
 
 const OPERATORS: &[&str] = &["borrow", "take", "share", "copy", "move"];
 const CONTROL: &[&str] = &[
@@ -157,8 +177,8 @@ fn formal(tokens: &[Token], (from, to): (usize, usize)) -> Formal {
 }
 
 /// Callables introduced by `fnc`, `mtd`, `routine` or `constructor`.
-fn callables(tokens: &[Token], pair: &[Option<usize>]) -> Vec<Callable> {
-    let mut out = Vec::new();
+fn callables(tokens: &[Token], pair: &[Option<usize>], work: &Work) -> Vec<Callable> {
+    let mut out: Vec<Callable> = Vec::new();
     for at in 0..tokens.len() {
         let Some(kind) = word(tokens, at)
             .filter(|name| matches!(*name, "fnc" | "mtd" | "routine" | "constructor"))
@@ -189,7 +209,7 @@ fn callables(tokens: &[Token], pair: &[Option<usize>]) -> Vec<Callable> {
                 TokenKind::Word(text) => name = Some(text.clone()),
                 TokenKind::Mark('<') => {
                     let mut depth = 0i32;
-                    while cursor < tokens.len() {
+                    while cursor < tokens.len().min(at + LOOKAHEAD) {
                         if mark(tokens, cursor, '<') {
                             depth += 1;
                         } else if mark(tokens, cursor, '>') {
@@ -207,6 +227,9 @@ fn callables(tokens: &[Token], pair: &[Option<usize>]) -> Vec<Callable> {
             cursor += 1;
         }
         let Some(params) = params else { continue };
+        if !work.spend(params.1 - params.0) {
+            break;
+        }
         let body = (params.1 + 1..tokens.len().min(params.1 + 96))
             .find(|next| ['{', ';', '}'].iter().any(|ch| mark(tokens, *next, *ch)))
             .filter(|next| mark(tokens, *next, '{'))
@@ -221,6 +244,9 @@ fn callables(tokens: &[Token], pair: &[Option<usize>]) -> Vec<Callable> {
                 .collect(),
         });
     }
+    // In source order, so that nested callables follow their parent.
+    out.sort_by_key(|callable| callable.params);
+    out.dedup_by_key(|callable| callable.params);
     out
 }
 
@@ -277,14 +303,18 @@ fn signature_operators(tokens: &[Token], found: &[Callable], out: &mut Vec<Findi
     }
     // Methods written without a keyword: an operator followed by a type *and*
     // a name can only be a parameter, since a call has one operand.
-    for at in 1..tokens.len() {
+    let mut edges = vec![0i32; tokens.len() + 1];
+    for callable in found {
+        edges[callable.params.0 + 1] += 1;
+        edges[callable.params.1] -= 1;
+    }
+    let mut inside = 0;
+    for (at, edge) in edges.iter().enumerate().take(tokens.len()).skip(1) {
+        inside += edge;
         let Some(name) = operator(tokens, at) else {
             continue;
         };
-        let inside = found
-            .iter()
-            .any(|callable| callable.params.0 < at && at < callable.params.1);
-        if inside || !(mark(tokens, at - 1, '(') || mark(tokens, at - 1, ',')) {
+        if inside > 0 || !(mark(tokens, at - 1, '(') || mark(tokens, at - 1, ',')) {
             continue;
         }
         let mut next = operand(tokens, at);
@@ -294,7 +324,7 @@ fn signature_operators(tokens: &[Token], found: &[Callable], out: &mut Vec<Findi
         next += 1;
         if mark(tokens, next, '<') {
             let mut depth = 0i32;
-            while next < tokens.len() && !mark(tokens, next, ';') {
+            while next < tokens.len().min(at + LOOKAHEAD) && !mark(tokens, next, ';') {
                 if mark(tokens, next, '<') {
                     depth += 1;
                 } else if mark(tokens, next, '>') {
@@ -387,7 +417,7 @@ fn bindings(tokens: &[Token], callable: &Callable) -> BTreeMap<String, (u32, boo
             {
                 if let Some(name) = word(tokens, next - 1) {
                     // `val x: T = new T()` keeps its initializer after the type.
-                    let init = (next..close)
+                    let init = (next..close.min(next + LOOKAHEAD))
                         .find(|at| mark(tokens, *at, '=') || mark(tokens, *at, ';'))
                         .filter(|at| mark(tokens, *at, '='));
                     add(
@@ -425,8 +455,12 @@ fn use_after_take(
     (open, close): (usize, usize),
     at: usize,
     name: &str,
+    work: &Work,
 ) -> Option<usize> {
     let start = statement_start(tokens, at, open + 1);
+    if !work.spend(at - start) {
+        return None;
+    }
     // `mark` covers `?:`, `&&`, `||` and arrows, whose operands may not run.
     let conditional = (start..at).any(|index| {
         matches!(tokens[index].kind, TokenKind::Mark('?' | '&' | '|'))
@@ -462,7 +496,7 @@ fn use_after_take(
     ) || mark(tokens, start, '^');
     let mut depth = 0i32;
     let mut index = operand(tokens, at) + 1;
-    while index < close {
+    while index < close && work.spend(1) {
         match &tokens[index].kind {
             TokenKind::Mark('{') => depth += 1,
             TokenKind::Mark('}') => {
@@ -505,8 +539,9 @@ fn label(tokens: &[Token], colon: usize) -> bool {
 
 /// Run the rules over a lexed file.
 pub(crate) fn check(tokens: &[Token]) -> Vec<Finding> {
+    let work = Work(Cell::new(MAX_STEPS));
     let pair = partners(tokens);
-    let found = callables(tokens, &pair);
+    let found = callables(tokens, &pair, &work);
     let mut out = Vec::new();
     signature_operators(tokens, &found, &mut out);
 
@@ -525,15 +560,16 @@ pub(crate) fn check(tokens: &[Token]) -> Vec<Finding> {
     // The innermost callable that contains a token decides its bindings.
     for (index, callable) in found.iter().enumerate() {
         let Some(body) = callable.body else { continue };
+        if !work.spend(2 * (body.1 - callable.params.0)) {
+            break;
+        }
         let scope = bindings(tokens, callable);
-        let nested: Vec<(usize, usize)> = found
+        let mut nested = found[index + 1..]
             .iter()
-            .enumerate()
-            .filter(|(other, inner)| {
-                *other != index && body.0 < inner.params.0 && inner.params.1 < body.1
-            })
-            .map(|(_, inner)| (inner.params.0, inner.body.map_or(inner.params.1, |b| b.1)))
-            .collect();
+            .take_while(|inner| inner.params.0 < body.1)
+            .filter(|inner| body.0 < inner.params.0 && inner.params.1 < body.1)
+            .map(|inner| (inner.params.0, inner.body.map_or(inner.params.1, |b| b.1)))
+            .peekable();
         let once = |name: &str| scope.get(name).is_some_and(|(count, _)| *count == 1);
         let fresh = |name: &str| {
             scope
@@ -541,8 +577,10 @@ pub(crate) fn check(tokens: &[Token]) -> Vec<Finding> {
                 .is_some_and(|(count, new)| *count == 1 && *new)
         };
         let mut at = body.0 + 1;
-        while at < body.1 {
-            if let Some((_, end)) = nested.iter().find(|(from, to)| *from <= at && at <= *to) {
+        while at < body.1 && work.spend(0) {
+            // Callables inside this one get their own turn.
+            while nested.next_if(|(_, end)| *end < at).is_some() {}
+            if let Some((_, end)) = nested.next_if(|(from, _)| *from <= at) {
                 at = end + 1;
                 continue;
             }
@@ -553,7 +591,7 @@ pub(crate) fn check(tokens: &[Token]) -> Vec<Finding> {
                     || mark(tokens, place + 1, ',')
                     || mark(tokens, place + 1, ';');
                 if let Some(name) = word(tokens, place).filter(|name| whole && once(name)) {
-                    if let Some(later) = use_after_take(tokens, body, at, name) {
+                    if let Some(later) = use_after_take(tokens, body, at, name, &work) {
                         out.push(finding(
                             &tokens[later],
                             MOVED,
@@ -566,12 +604,19 @@ pub(crate) fn check(tokens: &[Token]) -> Vec<Finding> {
                 }
             }
             if mark(tokens, at, '(') {
-                if let Some(close) = pair[at] {
+                if let Some(close) = pair[at].filter(|close| work.spend(close - at)) {
                     call(tokens, &found, &known, at, close, &fresh, &mut out);
                 }
             }
             at += 1;
         }
+    }
+    if work.0.get() == 0 {
+        out.push(finding(
+            &tokens[0],
+            BUDGET,
+            "this file nests too deeply to check its ownership rules; split it up".into(),
+        ));
     }
     out.sort_by_key(|finding| (finding.line, finding.column, finding.code.clone()));
     out.dedup();
@@ -659,37 +704,30 @@ fn call(
     }
     // Loans made for one call live until it returns. Arguments run in source
     // order, so a loan followed by a transfer or a writable loan overlaps.
-    for (later_index, later) in arguments.iter().enumerate() {
-        let Some(later) = later.as_ref().filter(|argument| fresh(&argument.name)) else {
+    // For each lent owner: whether any earlier loan can write.
+    let mut lent: BTreeMap<&str, bool> = BTreeMap::new();
+    for (index, argument) in arguments.iter().enumerate() {
+        let Some(argument) = argument.as_ref().filter(|it| fresh(&it.name)) else {
             continue;
         };
-        let writes = |index: usize, argument: &Argument| {
-            positional
-                && argument.usage == Use::Borrow
-                && target.formals[index].writable
-                && !target.formals[index].scalar
-        };
-        for (earlier_index, earlier) in arguments[..later_index].iter().enumerate() {
-            let Some(earlier) = earlier
-                .as_ref()
-                .filter(|earlier| earlier.name == later.name && earlier.usage != Use::Take)
-            else {
-                continue;
-            };
-            let conflict = later.usage == Use::Take
-                || writes(later_index, later)
-                || writes(earlier_index, earlier);
-            if conflict {
-                out.push(finding(
-                    &tokens[later.at],
-                    BORROW,
-                    format!(
-                        "`{}` is already lent to an earlier argument of this call",
-                        later.name
-                    ),
-                ));
-                break;
-            }
+        let taken = argument.usage == Use::Take;
+        let writes = positional
+            && argument.usage == Use::Borrow
+            && target.formals[index].writable
+            && !target.formals[index].scalar;
+        let earlier = lent.get(argument.name.as_str());
+        if earlier.is_some_and(|wrote| *wrote || writes || taken) {
+            out.push(finding(
+                &tokens[argument.at],
+                BORROW,
+                format!(
+                    "`{}` is already lent to an earlier argument of this call",
+                    argument.name
+                ),
+            ));
+        }
+        if !taken {
+            *lent.entry(&argument.name).or_default() |= writes;
         }
     }
 }

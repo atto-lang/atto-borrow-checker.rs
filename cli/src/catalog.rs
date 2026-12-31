@@ -66,6 +66,14 @@ pub const SOURCE: &[Entry] = &[
         spec: SIGNATURES,
     },
     Entry {
+        code: "E_SOURCE_BUDGET",
+        title: "The file nests too deeply to check",
+        detail: "The ownership rules stop after a fixed amount of work, so that no input can keep the checker busy. Ordinary code does not come close. Split the file, or flatten the nesting.",
+        wrong: "f(f(f(... thousands of levels ...)));",
+        right: "val inner = f(item);\nf(inner);",
+        spec: "",
+    },
+    Entry {
         code: "E_UNBALANCED_DELIMITER",
         title: "A bracket has no matching partner",
         detail: "Every `(`, `[` and `{` needs its closing bracket in the right order.",

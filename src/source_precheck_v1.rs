@@ -102,6 +102,7 @@ fn tokenize(source: &str) -> Option<(Vec<Token>, Vec<Finding>)> {
     let mut line: u32 = 1;
     let mut column: u32 = 1;
     let mut stack: Vec<(char, u32, u32)> = Vec::new();
+    let last_fence_end = source.rfind("'|");
     while let Some((start, ch)) = chars.next() {
         match ch {
             '\n' => {
@@ -166,7 +167,7 @@ fn tokenize(source: &str) -> Option<(Vec<Token>, Vec<Finding>)> {
             // Template fence `|'...'|`: opaque, and may span lines.
             '|' if source[start + 1..].starts_with('\'')
                 && !source[..start].ends_with('|')
-                && source[start + 2..].contains("'|") =>
+                && last_fence_end.is_some_and(|end| end >= start + 2) =>
             {
                 let (start_line, start_column) = (line, column);
                 let length = source[start + 2..].find("'|").unwrap();
@@ -806,15 +807,19 @@ fn local_bindings(tokens: &[Token]) -> Vec<(String, u32, u32)> {
     let mut regions = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         if token.mark('{') {
-            regions.push(region(tokens, index));
+            // A plain block belongs to whatever contains it.
+            let kind = match region(tokens, index) {
+                Region::Other => regions.last().copied().unwrap_or(Region::Other),
+                kind => kind,
+            };
+            regions.push(kind);
         } else if token.mark('}') {
             regions.pop();
         }
         if !matches!(token.word(), Some("let") | Some("var")) {
             continue;
         }
-        let nearest = regions.iter().rev().find(|kind| **kind != Region::Other);
-        if nearest != Some(&Region::Callable) {
+        if regions.last() != Some(&Region::Callable) {
             continue;
         }
         // Candidate name is the word before the first `=` that

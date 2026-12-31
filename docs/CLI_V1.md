@@ -81,6 +81,7 @@ For `verify-mir`, line and column are the block and operation, counted from 1. B
 | `E_BORROW_MUT_REQUIRED` | A new owner is passed bare to a `mut` parameter |
 | `E_BORROW` | `take! x` targets a read-only parameter, or loans in one call overlap |
 | `E_MOVED` | A binding is used after `take!` on the same path |
+| `E_SOURCE_BUDGET` | The file nests too deeply to finish the ownership rules |
 | `E_UNBALANCED_DELIMITER`, `E_UNTERMINATED_STRING`, `E_UNTERMINATED_COMMENT` | The file cannot be read as tokens |
 | `W_UNUSED_BINDING` | A local `let` or `var` is never used |
 | `W_MISSING_IMPORT` | Nothing in the file declares or imports the name before a dot |

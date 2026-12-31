@@ -248,3 +248,41 @@ fn lexical_rules_of_the_spec_grammar() {
     );
     assert!(check_source("a || 'x' || b;").unwrap().is_empty());
 }
+
+/// Text from an editor or an MCP client can be anything up to the size limit.
+#[test]
+fn hostile_nesting_ends_quickly_and_is_reported() {
+    let repeat = |before: &str, open: &str, middle: &str, close: &str, after: &str| {
+        let room = 1 << 20;
+        let count = (room - before.len() - middle.len() - after.len()) / (open.len() + close.len());
+        let source = [
+            before,
+            &open.repeat(count),
+            middle,
+            &close.repeat(count),
+            after,
+        ]
+        .concat();
+        let start = std::time::Instant::now();
+        let findings = check_source(&source).unwrap();
+        // Generous: an unoptimized build on a busy machine is slow. The
+        // rescans that this guards against took minutes.
+        assert!(start.elapsed().as_secs() < 60, "{open}");
+        findings
+            .iter()
+            .any(|finding| finding.code == "E_SOURCE_BUDGET")
+    };
+    assert!(repeat("", "fnc g(Item a): void { ", "", "}", ""));
+    let take = "fnc f(rebind Item x): void { f(";
+    assert!(repeat(take, "take! x,", "x", "", "); }"));
+    // Wide code is not deep code.
+    assert!(!repeat(
+        "",
+        "fnc f(Item x): void { g(take! x); }\n",
+        "",
+        "",
+        ""
+    ));
+    assert!(!repeat("", "|'a", "", "", ""));
+    assert!(!repeat("", "fnc a<", "", "", ""));
+}
