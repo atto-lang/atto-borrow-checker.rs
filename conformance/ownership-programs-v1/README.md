@@ -23,7 +23,9 @@ uses it is the body of a `receive`, and `main` is empty.
 call syntax of atto-spec. It checks this repository's source rules. The `cranelift`
 dialect is for the frontend that compiles general actors. atto-source.llvm has a
 copy of it next to its C++ one, so two compilers run there: `llvm` is the C++ one,
-and `llvm-actors` is the copy, which gets the `cranelift` programs.
+and `llvm-actors` is the copy, which gets the `cranelift` programs. atto-source.rs also
+has a copy, in `nominal/`, and `rs-nominal` runs the programs on it. That copy comes from
+atto-source.llvm, so it is the last of the three to get a change.
 
 ## Run it
 
@@ -32,10 +34,10 @@ conformance/ownership-programs-v1/run.sh llvm ../atto-source.llvm out-llvm --req
 ```
 
 The script builds the compiler's report tool (or uses `TOOL=<path>`), writes the
-programs, and compares the verdicts. It takes `rs`, `llvm`,
+programs, and compares the verdicts. It takes `rs`, `rs-nominal`, `llvm`,
 `llvm-actors`, `java` or `cranelift`. Status 0 means
 as expected, 1 means a compiler disagrees, and 2 means the run did not happen.
-The workflow `shared-ownership-programs.yml` runs it for all five, and a compiler
+The workflow `shared-ownership-programs.yml` runs it for all six, and a compiler
 repository can call that workflow for its own commits.
 
 To run the steps by hand, use `atto-borrow-conform render-programs` and

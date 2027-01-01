@@ -2,29 +2,30 @@
 # Build one compiler's borrow-report tool, run it on the shared ownership
 # programs, and compare its verdicts with the expected ones.
 #
-#   run.sh <rs|llvm|llvm-actors|java|cranelift> <compiler checkout> <new output dir> [--require-graphs]
+#   run.sh <rs|rs-nominal|llvm|llvm-actors|java|cranelift> <compiler checkout> <new output dir> [--require-graphs]
 #          [--random <seed> <count>]
 #
 # --random also runs that many random programs. The same seed gives the same ones.
 #
 # TOOL=<path> uses a report tool that is already built from that checkout:
-# attoc, atto-llvm-borrow-report, atto-llvm, the Java classes directory, or
+# attoc, atto-nominal-wasm, atto-llvm-borrow-report, atto-llvm, the Java classes directory, or
 # attoc-cranelift.
 # Exit status: 0 as expected, 1 a compiler disagrees, 2 the run did not happen.
 set -euo pipefail
 stop() { echo "run.sh: $*" >&2; exit 2; }
 trap 'stop "line $LINENO failed"' ERR
 
-usage="usage: run.sh <rs|llvm|llvm-actors|java|cranelift> <compiler checkout> <new output dir> [--require-graphs] [--random <seed> <count>]"
+usage="usage: run.sh <rs|rs-nominal|llvm|llvm-actors|java|cranelift> <compiler checkout> <new output dir> [--require-graphs] [--random <seed> <count>]"
 [ $# -ge 3 ] || stop "$usage"
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 name=$1 dialect=$1 backend=$1
-if [ "$name" = llvm-actors ]; then
-  # atto-source.llvm has two compilers. The one for general actors is a copy of
-  # the cranelift frontend, so it takes the same programs.
-  dialect=cranelift backend=llvm
-fi
+case $name in
+# atto-source.llvm and atto-source.rs have two compilers each. One of them uses a
+# copy of the cranelift frontend, so it takes the same programs.
+llvm-actors) dialect=cranelift backend=llvm ;;
+rs-nominal) dialect=cranelift backend=rs ;;
+esac
 compiler=$(cd "$2" && pwd)
 mkdir "$3"
 out=$(cd "$3" && pwd)
@@ -54,6 +55,12 @@ rs)
   if [ -z "$tool" ]; then
     cargo build --quiet --locked --release --bin attoc --target-dir "$out/build"
     tool=$out/build/release/attoc
+  fi
+  ;;
+rs-nominal)
+  if [ -z "$tool" ]; then
+    cargo build --quiet --locked --manifest-path nominal/wasm/Cargo.toml --bin atto-nominal-wasm --target-dir "$out/build"
+    tool=$out/build/debug/atto-nominal-wasm
   fi
   ;;
 llvm)
@@ -100,8 +107,8 @@ compare() {
     done
     cat "$dir"/reports/*.jsonl > "$dir/report.jsonl"
     ;;
-  llvm-actors)
-    # It reports on one program at a time.
+  llvm-actors | rs-nominal)
+    # They report on one program at a time.
     mkdir "$dir/reports"
     for program in "$dir"/programs/*.atto; do
       "$tool" --emit-borrow-report "$program" --out "$dir/reports/$(basename "$program").jsonl" --compiler-git-sha "$sha"
