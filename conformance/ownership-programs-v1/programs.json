@@ -50,21 +50,21 @@
     "rs": {
       "status": "atto-source.rs main, 2026-12-31",
       "spell": {
-        "lend": "borrow! $1",
-        "lend_mut": null,
+        "lend": "$1",
+        "lend_mut": "borrow! $1",
         "take": "take! $1",
         "loan": "val $1 = borrow! $2;",
         "loan_mut": "val $1 = borrow! mut $2;"
       },
       "helpers": {
-        "look": null,
-        "both": null,
-        "bump": null,
-        "mixed": null,
-        "mixed_rev": null,
-        "two": null,
+        "look": "fnc look(rebind C c): int { return c.x; }",
+        "both": "fnc both(rebind C a, rebind C b): int { return a.x + b.y; }",
+        "bump": "fnc bump(mut C c): int { c.x = c.x + 1; return c.x; }",
+        "mixed": "fnc mixed(mut C a, rebind C b): int { a.x = b.y; return a.x; }",
+        "mixed_rev": "fnc mixed_rev(rebind C a, mut C b): int { b.x = a.y; return b.x; }",
+        "two": "fnc two(mut C a, mut C b): int { a.x = b.y; return a.x; }",
         "eat": "fnc eat(C c): int { return c.x; }",
-        "eat_and_look": null
+        "eat_and_look": "fnc eat_and_look(C a, rebind C b): int { return a.x + b.y; }"
       }
     },
     "java": {
