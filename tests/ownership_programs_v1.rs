@@ -93,7 +93,7 @@ fn outcomes(programs: &Programs, records: &[BackendRecord]) -> BTreeMap<String, 
 #[test]
 fn the_corpus_is_balanced_and_names_real_compilers() {
     let programs = corpus();
-    assert!(programs.cases.len() >= 57, "corpus shrank");
+    assert!(programs.cases.len() >= 67, "corpus shrank");
     let rejects = programs
         .cases
         .iter()
@@ -119,9 +119,10 @@ fn the_corpus_is_balanced_and_names_real_compilers() {
             .filter(|case| matches!(render(&programs, dialect, case), Ok(Rendered::Gap(_))))
             .count()
     };
-    assert_eq!(gaps("java"), 0);
-    assert_eq!(gaps("llvm"), 0);
-    assert_eq!(gaps("rs"), 0);
+    // The cases that send an object to an actor.
+    for dialect in ["java", "llvm", "rs"] {
+        assert_eq!(gaps(dialect), 10, "{dialect}");
+    }
     assert_eq!(gaps("cranelift"), 0);
 }
 
@@ -320,6 +321,7 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
         assert!(uses("break;") && uses("continue;"));
         let arrows = dialect != "llvm";
         assert_eq!(uses("set c") && uses("<<bind "), arrows);
+        assert_eq!(uses("<<send "), dialect == "cranelift");
         for text in ["throw ", "try {", "} finally {"] {
             assert_eq!(uses(text), dialect != "llvm", "{text}");
         }

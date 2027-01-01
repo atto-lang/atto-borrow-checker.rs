@@ -49,10 +49,13 @@ pub struct Skip {
     pub arrow: bool,
     /// `try` with `catch` and `finally`, and `throw`.
     pub try_: bool,
+    /// Sending an object to an actor.
+    pub send: bool,
 }
 
 impl Skip {
-    pub const NAMES: [&'static str; 6] = ["arrow", "jump", "loan", "match", "replace", "try"];
+    pub const NAMES: [&'static str; 7] =
+        ["arrow", "jump", "loan", "match", "replace", "send", "try"];
 
     pub fn of<'a>(names: impl Iterator<Item = &'a str>) -> Result<Skip, String> {
         let mut skip = Skip::default();
@@ -63,6 +66,7 @@ impl Skip {
                 "jump" => skip.jump = true,
                 "match" => skip.match_ = true,
                 "replace" => skip.replace = true,
+                "send" => skip.send = true,
                 "try" => skip.try_ = true,
                 _ => return Err(format!("random_skip: unknown part {name:?}")),
             }
@@ -138,6 +142,8 @@ enum Stmt {
         write: bool,
     },
     Replace(Var),
+    /// To an actor, which owns the object from then on.
+    Send(Var),
     Call(usize, Vec<Var>),
     If(u64, Vec<Stmt>, Vec<Stmt>),
     Match(Vec<Vec<Stmt>>),
@@ -247,6 +253,10 @@ impl Writer {
             if !self.skip.arrow && self.random.below(5) == 0 {
                 let statement = self.arrow(&mut scope, owner);
                 out.push(statement);
+                continue;
+            }
+            if !self.skip.send && self.random.below(14) == 0 {
+                out.push(Stmt::Send(owner));
                 continue;
             }
             if !self.skip.try_ && depth < 3 && self.random.below(12) == 0 {
@@ -596,7 +606,7 @@ fn used(statement: &Stmt) -> Vec<Var> {
     return match statement {
         Stmt::Move { from, .. } => vec![*from],
         Stmt::Loan { of, .. } | Stmt::Bind { of, .. } | Stmt::Lean { of, .. } => vec![*of],
-        Stmt::Hand { from, .. } => vec![*from],
+        Stmt::Hand { from, .. } | Stmt::Send(from) => vec![*from],
         Stmt::Read(var) | Stmt::Write(var) | Stmt::Return(var) | Stmt::Method { on: var, .. } => {
             vec![*var]
         }
@@ -746,6 +756,11 @@ fn step(
             past.gone.insert(*from);
             past.set(*into, None);
         }
+        Stmt::Send(from) => {
+            owned.push(*from);
+            access(*from, true, open, &past.gone);
+            past.gone.insert(*from);
+        }
         Stmt::Hand { into, from } => {
             owned.push(*from);
             access(*from, true, open, &past.gone);
@@ -817,7 +832,7 @@ fn moves_outer_owner(block: &[Stmt], first_inner: Option<Var>) -> bool {
         Stmt::Try(body, handler, last) => [body, handler, last]
             .iter()
             .any(|block| moves_outer_owner(block, first_inner)),
-        Stmt::Move { from, .. } | Stmt::Hand { from, .. } => {
+        Stmt::Move { from, .. } | Stmt::Hand { from, .. } | Stmt::Send(from) => {
             first_inner.is_some_and(|first| *from < first)
         }
         Stmt::Call(helper, arguments) => HELPERS[*helper]
@@ -924,6 +939,7 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
                 )
             }
             Stmt::Replace(var) => format!("{} = new C();", name(var)),
+            Stmt::Send(var) => format!("<<send {}>>", name(var)),
             Stmt::Call(helper, arguments) => {
                 let (helper, passes) = HELPERS[*helper];
                 let arguments: Vec<String> = passes
