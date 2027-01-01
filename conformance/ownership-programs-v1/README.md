@@ -94,8 +94,10 @@ rejected inside a loop body: the export stops at the error, and a graph that
 stops there cannot say whether the loop repeats.
 
 The 8 cases named `*-suspend-*` wait with `await` while a value is owned or lent.
-llvm refuses every `susp` declaration, so it cannot be asked. rs and java give
-the right verdicts, but neither exports a graph for a function that waits.
+llvm stands for `atto-llvm-borrow-report` here. That tool refuses every `susp`
+declaration, so it cannot be asked; the native compiler `attoc-llvm` accepts `susp`
+but is not part of this corpus. rs and java give the right verdicts, but neither
+exports a graph for a function that waits.
 
 Random programs, seed 1, 1,000 each:
 
