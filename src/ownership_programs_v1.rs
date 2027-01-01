@@ -48,7 +48,10 @@ pub struct Dialect {
 }
 
 pub struct Programs {
+    /// Ends with the `end` of the class.
     prelude: Vec<String>,
+    /// Methods of that class. A program gets only those that it calls.
+    methods: BTreeMap<String, Option<String>>,
     pub dialects: BTreeMap<String, Dialect>,
     pub cases: Vec<Case>,
 }
@@ -109,6 +112,13 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
         return Err(wire("schema", format!("expected schema {SCHEMA}")));
     }
     let prelude = strings(f.arr("prelude")?, "prelude")?;
+    if prelude.last().map(String::as_str) != Some("end") {
+        return Err(wire("prelude", "the last line must end the class"));
+    }
+    let methods = table(f.req("methods")?, "methods")?;
+    if methods.values().any(Option::is_none) {
+        return Err(wire("methods", "a method needs a source text"));
+    }
     let mut cases = Vec::new();
     let mut ids = BTreeSet::new();
     for (index, value) in f.arr("cases")?.iter().enumerate() {
@@ -196,6 +206,7 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
     }
     let programs = Programs {
         prelude,
+        methods,
         dialects,
         cases,
     };
@@ -256,7 +267,16 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
         body.push('\n');
     }
     let source = case.main.join("\n");
-    let mut out = programs.prelude.join("\n") + "\n";
+    let class_end = programs.prelude.len() - 1;
+    let mut out = programs.prelude[..class_end].join("\n") + "\n";
+    for (name, text) in &programs.methods {
+        if calls(&source, name) {
+            out.push_str(text.as_deref().unwrap_or_default());
+            out.push('\n');
+        }
+    }
+    out.push_str(&programs.prelude[class_end]);
+    out.push('\n');
     for (name, text) in &d.helpers {
         if calls(&source, name) {
             match text {

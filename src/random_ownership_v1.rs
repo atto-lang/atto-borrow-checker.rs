@@ -8,6 +8,9 @@
 //! shares no code with the checker engines or with a compiler, so a mistake in
 //! one of them is not repeated here.
 //!
+//! A loop that always ends in its first run is thrown away too when a `break` is
+//! one of its exits: a compiler may assume that a loop can repeat.
+//!
 //! Two kinds of program are thrown away, because no single verdict is right:
 //! - both a use after move and a borrow conflict, as compilers may report either;
 //! - a loop body that moves an outer owner and is safe only because it then
@@ -31,10 +34,12 @@ pub struct Skip {
     pub jump: bool,
     /// Giving an existing variable a new owner.
     pub replace: bool,
+    /// `match` statements.
+    pub match_: bool,
 }
 
 impl Skip {
-    pub const NAMES: [&'static str; 3] = ["jump", "loan", "replace"];
+    pub const NAMES: [&'static str; 4] = ["jump", "loan", "match", "replace"];
 
     pub fn of<'a>(names: impl Iterator<Item = &'a str>) -> Result<Skip, String> {
         let mut skip = Skip::default();
@@ -42,6 +47,7 @@ impl Skip {
             match name {
                 "loan" => skip.loan = true,
                 "jump" => skip.jump = true,
+                "match" => skip.match_ = true,
                 "replace" => skip.replace = true,
                 _ => return Err(format!("random_skip: unknown part {name:?}")),
             }
@@ -85,6 +91,8 @@ enum Stmt {
     Move {
         into: Var,
         from: Var,
+        /// Through a helper that receives the owner and returns it.
+        call: bool,
     },
     Loan {
         name: Var,
@@ -94,9 +102,15 @@ enum Stmt {
     Read(Var),
     /// `v.x = v.x + 2`
     Write(Var),
+    /// A method call; `write` says that the method changes the object.
+    Method {
+        on: Var,
+        write: bool,
+    },
     Replace(Var),
     Call(usize, Vec<Var>),
     If(u64, Vec<Stmt>, Vec<Stmt>),
+    Match(Vec<Vec<Stmt>>),
     While(Var, Vec<Stmt>),
     Break,
     Continue,
@@ -166,7 +180,11 @@ impl Writer {
                 8..=17 => {
                     let into = self.declare(Kind::Owner);
                     scope.push(into);
-                    out.push(Stmt::Move { into, from: owner });
+                    out.push(Stmt::Move {
+                        into,
+                        from: owner,
+                        call: self.random.below(3) == 0,
+                    });
                 }
                 18..=32 if !self.skip.loan => {
                     let write = self.random.below(2) == 0;
@@ -183,8 +201,15 @@ impl Writer {
                     });
                 }
                 33..=42 if !self.skip.replace => out.push(Stmt::Replace(owner)),
-                43..=51 => out.push(Stmt::Write(writable)),
-                52..=67 => {
+                43..=48 => out.push(Stmt::Write(writable)),
+                49..=54 => {
+                    let write = self.random.below(2) == 0;
+                    out.push(Stmt::Method {
+                        on: if write { writable } else { any },
+                        write,
+                    });
+                }
+                55..=67 => {
                     let helper = self.random.below(HELPERS.len());
                     let arguments = HELPERS[helper]
                         .1
@@ -196,7 +221,20 @@ impl Writer {
                         .collect();
                     out.push(Stmt::Call(helper, arguments));
                 }
-                68..=79 if depth < 3 => {
+                68..=71 if depth < 3 && !self.skip.match_ => {
+                    let arms: Vec<Vec<Stmt>> = (0..2 + self.random.below(2))
+                        .map(|_| {
+                            let length = self.random.below(3);
+                            return self.block(&scope, depth + 1, length, in_loop);
+                        })
+                        .collect();
+                    let leaves = arms.iter().all(|arm| leaves(arm));
+                    out.push(Stmt::Match(arms));
+                    if leaves {
+                        return out;
+                    }
+                }
+                72..=79 if depth < 3 => {
                     let limit = 1 + self.random.below(6) as u64;
                     let (yes, no) = (1 + self.random.below(3), self.random.below(3));
                     let yes = self.block(&scope, depth + 1, yes, in_loop);
@@ -238,6 +276,7 @@ fn leaves(block: &[Stmt]) -> bool {
     return match block.last() {
         Some(Stmt::Break | Stmt::Continue | Stmt::Return(_)) => true,
         Some(Stmt::If(_, yes, no)) => leaves(yes) && leaves(no),
+        Some(Stmt::Match(arms)) => arms.iter().all(|arm| leaves(arm)),
         _ => false,
     };
 }
@@ -268,6 +307,24 @@ impl<'a> Graph<'a> {
         return index;
     }
 
+    /// Add a branch after `from`, like [`Graph::block`].
+    fn arms(
+        &mut self,
+        arms: &[&'a [Stmt]],
+        from: usize,
+        loop_ends: Option<(usize, usize)>,
+    ) -> Option<usize> {
+        let test = self.add(None, &[from]);
+        let ends: Vec<usize> = arms
+            .iter()
+            .filter_map(|arm| self.block(arm, test, loop_ends))
+            .collect();
+        if ends.is_empty() {
+            return None;
+        }
+        return Some(self.add(None, &ends));
+    }
+
     /// Add a block after `from`. Returns the node after which execution goes
     /// on, or `None` when every path has left the block.
     fn block(
@@ -279,16 +336,10 @@ impl<'a> Graph<'a> {
         let mut at = from;
         for statement in block {
             match statement {
-                Stmt::If(_, yes, no) => {
-                    let test = self.add(None, &[at]);
-                    let ends: Vec<usize> = [yes, no]
-                        .into_iter()
-                        .filter_map(|arm| self.block(arm, test, loop_ends))
-                        .collect();
-                    if ends.is_empty() {
-                        return None;
-                    }
-                    at = self.add(None, &ends);
+                Stmt::If(_, yes, no) => at = self.arms(&[yes, no], at, loop_ends)?,
+                Stmt::Match(arms) => {
+                    let arms: Vec<&[Stmt]> = arms.iter().map(Vec::as_slice).collect();
+                    at = self.arms(&arms, at, loop_ends)?;
                 }
                 Stmt::While(_, body) => {
                     let test = self.add(None, &[at]);
@@ -322,7 +373,9 @@ fn used(statement: &Stmt) -> Vec<Var> {
     return match statement {
         Stmt::Move { from, .. } => vec![*from],
         Stmt::Loan { of, .. } => vec![*of],
-        Stmt::Read(var) | Stmt::Write(var) | Stmt::Return(var) => vec![*var],
+        Stmt::Read(var) | Stmt::Write(var) | Stmt::Return(var) | Stmt::Method { on: var, .. } => {
+            vec![*var]
+        }
         Stmt::Call(_, arguments) => arguments.clone(),
         _ => Vec::new(),
     };
@@ -422,7 +475,7 @@ fn step(
         Stmt::New(var) => {
             gone.remove(var);
         }
-        Stmt::Move { into, from } => {
+        Stmt::Move { into, from, .. } => {
             access(*from, true, open, gone);
             gone.insert(*from);
             gone.remove(into);
@@ -430,6 +483,7 @@ fn step(
         Stmt::Loan { of, write, .. } => access(*of, *write, open, gone),
         Stmt::Read(var) | Stmt::Return(var) => access(*var, false, open, gone),
         Stmt::Write(var) => access(*var, true, open, gone),
+        Stmt::Method { on, write } => access(*on, *write, open, gone),
         Stmt::Replace(var) => {
             // The old value may be gone already, but it may not be on loan.
             access(*var, true, open, &BTreeSet::new());
@@ -448,7 +502,7 @@ fn step(
                 }
             }
         }
-        Stmt::If(..) | Stmt::While(..) | Stmt::Break | Stmt::Continue => {}
+        Stmt::If(..) | Stmt::Match(..) | Stmt::While(..) | Stmt::Break | Stmt::Continue => {}
     }
 }
 
@@ -458,6 +512,7 @@ fn moves_outer_owner(block: &[Stmt], first_inner: Option<Var>) -> bool {
         Stmt::If(_, yes, no) => {
             moves_outer_owner(yes, first_inner) || moves_outer_owner(no, first_inner)
         }
+        Stmt::Match(arms) => arms.iter().any(|arm| moves_outer_owner(arm, first_inner)),
         // Variables are numbered in order, so those after the counter are inner.
         Stmt::While(counter, body) => moves_outer_owner(body, Some(*counter)),
         Stmt::Move { from, .. } => first_inner.is_some_and(|first| *from < first),
@@ -470,8 +525,36 @@ fn moves_outer_owner(block: &[Stmt], first_inner: Option<Var>) -> bool {
     });
 }
 
+/// Does the block hold a loop that can only end in its first run, by `break` on
+/// some path?
+fn breaks_at_once(block: &[Stmt]) -> bool {
+    return block.iter().any(|statement| match statement {
+        Stmt::If(_, yes, no) => breaks_at_once(yes) || breaks_at_once(no),
+        Stmt::Match(arms) => arms.iter().any(|arm| breaks_at_once(arm)),
+        Stmt::While(_, body) => {
+            breaks_at_once(body)
+                || (leaves(body)
+                    && jumps(body, &|jump| matches!(jump, Stmt::Break))
+                    && !jumps(body, &|jump| matches!(jump, Stmt::Continue)))
+        }
+        _ => false,
+    });
+}
+
+/// Does the block hold such a statement for its own loop?
+fn jumps(block: &[Stmt], fits: &dyn Fn(&Stmt) -> bool) -> bool {
+    return block.iter().any(|statement| match statement {
+        Stmt::If(_, yes, no) => jumps(yes, fits) || jumps(no, fits),
+        Stmt::Match(arms) => arms.iter().any(|arm| jumps(arm, fits)),
+        other => fits(other),
+    });
+}
+
 /// The one right verdict, or `None` when there is not exactly one.
 fn verdict(body: &[Stmt]) -> Option<Option<&'static str>> {
+    if breaks_at_once(body) {
+        return None;
+    }
     let found = diagnostics(body);
     if found.len() > 1 {
         return None;
@@ -495,8 +578,13 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
     for statement in block {
         let text = match statement {
             Stmt::New(var) => format!("let mut C {} = new C();", name(var)),
-            Stmt::Move { into, from } => {
-                format!("let mut C {} = <<take {}>>;", name(into), name(from))
+            Stmt::Move { into, from, call } => {
+                let (open, close) = if *call { ("make(", ")") } else { ("", "") };
+                format!(
+                    "let mut C {} = {open}<<take {}>>{close};",
+                    name(into),
+                    name(from)
+                )
             }
             Stmt::Loan {
                 name: loan,
@@ -508,6 +596,13 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
             }
             Stmt::Read(var) => format!("k = k + {}.x;", name(var)),
             Stmt::Write(var) => format!("{0}.x = {0}.x + 2;", name(var)),
+            Stmt::Method { on, write } => {
+                format!(
+                    "k = k + {}.{}();",
+                    name(on),
+                    if *write { "grow" } else { "sum" }
+                )
+            }
             Stmt::Replace(var) => format!("{} = new C();", name(var)),
             Stmt::Call(helper, arguments) => {
                 let (helper, passes) = HELPERS[*helper];
@@ -533,6 +628,20 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
                     write_block(no, kinds, indent + 1, out);
                 }
                 "fi".to_string()
+            }
+            Stmt::Match(arms) => {
+                out.push(format!("{pad}match k over"));
+                for (index, arm) in arms.iter().enumerate() {
+                    let pattern = if index + 1 == arms.len() {
+                        "_".to_string()
+                    } else {
+                        (index + 1).to_string()
+                    };
+                    out.push(format!("{pad}  on {pattern} -> {{"));
+                    write_block(arm, kinds, indent + 2, out);
+                    out.push(format!("{pad}  }}"));
+                }
+                "end".to_string()
             }
             Stmt::While(counter, body) => {
                 out.push(format!("{pad}let int i{counter} = 0;"));
@@ -668,8 +777,16 @@ pub fn corpus(document: &Json, dialect: &str, seed: u64, count: usize) -> Result
 mod tests {
     use super::*;
 
+    fn moved(into: Var, from: Var) -> Stmt {
+        return Stmt::Move {
+            into,
+            from,
+            call: false,
+        };
+    }
+
     fn owner_moved_then(rest: Vec<Stmt>) -> Vec<Stmt> {
-        let mut body = vec![Stmt::New(0), Stmt::Move { into: 1, from: 0 }];
+        let mut body = vec![Stmt::New(0), moved(1, 0)];
         body.extend(rest);
         return body;
     }
@@ -696,15 +813,43 @@ mod tests {
             0,
             vec![
                 Stmt::New(1),
-                Stmt::If(
-                    1,
-                    vec![Stmt::Move { into: 2, from: 1 }, Stmt::Break],
-                    vec![],
-                ),
+                Stmt::If(1, vec![moved(2, 1), Stmt::Break], vec![]),
                 Stmt::Read(1),
             ],
         )];
         assert_eq!(verdict(&body), Some(None));
+    }
+
+    #[test]
+    fn match_arms_are_separate_paths() {
+        let program = |first: Vec<Stmt>, after: Stmt| {
+            return vec![
+                Stmt::New(0),
+                Stmt::Match(vec![first, vec![Stmt::Read(0)]]),
+                after,
+            ];
+        };
+        let falls_through = program(vec![moved(1, 0)], Stmt::Read(0));
+        assert_eq!(verdict(&falls_through), Some(Some(MOVED)));
+        let leaves = program(vec![moved(1, 0), Stmt::Return(1)], Stmt::Read(0));
+        assert_eq!(verdict(&leaves), Some(None));
+    }
+
+    #[test]
+    fn a_method_uses_its_object_as_the_field_it_touches_does() {
+        let lent = |write: bool, method: Stmt| {
+            let loan = Stmt::Loan {
+                name: 1,
+                of: 0,
+                write,
+            };
+            return verdict(&[Stmt::New(0), loan, method, Stmt::Read(1)]);
+        };
+        let method = |on: Var, write: bool| Stmt::Method { on, write };
+        assert_eq!(lent(false, method(0, false)), Some(None));
+        assert_eq!(lent(false, method(0, true)), Some(Some(CONFLICT)));
+        assert_eq!(lent(true, method(0, false)), Some(Some(CONFLICT)));
+        assert_eq!(lent(true, method(1, true)), Some(None));
     }
 
     #[test]
@@ -747,6 +892,19 @@ mod tests {
             Stmt::Read(1),
         ];
         assert_eq!(verdict(&both_errors), None);
+    }
+
+    #[test]
+    fn a_loop_that_always_breaks_is_thrown_away() {
+        let program = |last: Stmt| {
+            let branch = Stmt::If(1, vec![Stmt::Return(0)], vec![last]);
+            return vec![Stmt::New(0), Stmt::While(1, vec![branch])];
+        };
+        assert_eq!(verdict(&program(Stmt::Break)), None);
+        assert_eq!(verdict(&program(Stmt::Continue)), Some(None));
+        assert_eq!(verdict(&program(Stmt::Return(0))), Some(None));
+        let sometimes = Stmt::If(1, vec![Stmt::Break], vec![]);
+        assert_eq!(verdict(&program(sometimes)), Some(None));
     }
 
     #[test]

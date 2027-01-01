@@ -319,6 +319,7 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
         assert_eq!(uses("break;") && uses("continue;"), dialect != "java");
         assert_eq!(uses("<<loan ") && uses("<<loan_mut "), dialect != "java");
         assert_eq!(uses("c0 = new C();"), dialect != "llvm");
+        assert_eq!(uses("match k over"), dialect != "llvm");
         for case in &programs.cases {
             let text = render(&programs, dialect, case).unwrap();
             assert!(matches!(text, Rendered::Source(_)), "{}", case.id);
@@ -330,11 +331,24 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
 }
 
 #[test]
+fn a_program_contains_only_the_methods_it_calls() {
+    let value = CORPUS.replacen("return both(<<lend c>>, <<lend c>>);", "return c.sum();", 1);
+    let programs = decode(&parse_json(&value).unwrap()).unwrap();
+    let text = |index: usize| match render(&programs, "rs", &programs.cases[index]).unwrap() {
+        Rendered::Source(text) => text,
+        Rendered::Gap(gap) => panic!("{gap}"),
+    };
+    assert!(text(0).contains("  pub fnc sum(): int { return self.x + self.y; }\nend\n"));
+    assert!(!text(0).contains("grow"));
+    assert!(!text(1).contains("sum"));
+}
+
+#[test]
 fn random_skip_names_known_parts_and_gives_a_reason() {
     let with = |value: &str| {
-        let part = format!("\"random_skip\": {{\n        \"replace\": {value}");
+        let part = format!("\"random_skip\": {{\n        \"match\": {value}");
         let changed = CORPUS.replacen(
-            "\"random_skip\": {\n        \"replace\": \"a class variable cannot be given a new value\"",
+            "\"random_skip\": {\n        \"match\": \"the C++ compiler has no match statement\"",
             &part,
             1,
         );
