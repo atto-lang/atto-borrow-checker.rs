@@ -6,6 +6,10 @@
     "  pub let int y = 2;",
     "end"
   ],
+  "methods": {
+    "grow": "  pub fnc grow(): int { self.x = self.x + 1; return self.x; }",
+    "sum": "  pub fnc sum(): int { return self.x + self.y; }"
+  },
   "dialects": {
     "spec": {
       "status": "atto-spec call syntax: read loans are implicit, borrow! lends for writing, take! moves. For the source rules, not for a compiler that has not adopted it yet.",
@@ -24,6 +28,7 @@
         "mixed_rev": "fnc mixed_rev(C a, mut C b): int { b.x = a.y; return b.x; }",
         "two": "fnc two(mut C a, mut C b): int { a.x = b.y; return a.x; }",
         "eat": "fnc eat(rebind C c): int { return c.x; }",
+        "make": "fnc make(rebind C c): C { return c; }",
         "eat_and_look": "fnc eat_and_look(rebind C a, C b): int { return a.x + b.y; }"
       }
     },
@@ -44,9 +49,11 @@
         "mixed_rev": "fnc mixed_rev(borrow C a, borrow mut C b): int { b.x = a.y; return b.x; }",
         "two": "fnc two(borrow mut C a, borrow mut C b): int { a.x = b.y; return a.x; }",
         "eat": "fnc eat(rebind C c): int { return c.x; }",
+        "make": "fnc make(rebind C c): C { return c; }",
         "eat_and_look": "fnc eat_and_look(rebind C a, borrow C b): int { return a.x + b.y; }"
       },
       "random_skip": {
+        "match": "the C++ compiler has no match statement",
         "replace": "a class variable cannot be given a new value"
       }
     },
@@ -67,6 +74,7 @@
         "mixed_rev": "fnc mixed_rev(rebind C a, mut C b): int { b.x = a.y; return b.x; }",
         "two": "fnc two(mut C a, mut C b): int { a.x = b.y; return a.x; }",
         "eat": "fnc eat(rebind C c): int { return c.x; }",
+        "make": "fnc make(rebind C c): C { return c; }",
         "eat_and_look": "fnc eat_and_look(rebind C a, rebind C b): int { return a.x + b.y; }"
       }
     },
@@ -87,6 +95,7 @@
         "mixed_rev": "fnc mixed_rev(C a, mut C b): int { b.x = a.y; return b.x; }",
         "two": "fnc two(mut C a, mut C b): int { a.x = b.y; return a.x; }",
         "eat": "fnc eat(take! C c): int { return c.x; }",
+        "make": "fnc make(take! C c): C { return c; }",
         "eat_and_look": "fnc eat_and_look(take! C a, C b): int { return a.x + b.y; }"
       },
       "known": {
