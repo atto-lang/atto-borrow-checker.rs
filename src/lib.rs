@@ -1412,6 +1412,8 @@ pub mod conformance_v1;
 pub mod hybrid_v1;
 /// One set of ownership programs for every compiler, with expected verdicts.
 pub mod ownership_programs_v1;
+/// Random ownership programs whose verdict comes from a separate flow analysis.
+pub mod random_ownership_v1;
 
 pub mod cleanup_inventory_v1;
 /// Drop elaboration and memory strategy (zero-GC bridge for AOT backends).

@@ -45,6 +45,9 @@
         "two": "fnc two(borrow mut C a, borrow mut C b): int { a.x = b.y; return a.x; }",
         "eat": "fnc eat(rebind C c): int { return c.x; }",
         "eat_and_look": "fnc eat_and_look(rebind C a, borrow C b): int { return a.x + b.y; }"
+      },
+      "random_skip": {
+        "replace": "a class variable cannot be given a new value"
       }
     },
     "rs": {
@@ -92,6 +95,10 @@
         "ok-write-loans-in-turn": "a named loan lasts until the end of its scope, not until its last use",
         "ok-move-after-loan-in-branch": "a named loan lasts until the end of its scope, not until its last use",
         "ok-break-after-inner-move": "a branch that ends in break is still joined with the code after the if"
+      },
+      "random_skip": {
+        "loan": "a named loan lasts until the end of its scope, not until its last use",
+        "jump": "a branch that ends in break is still joined with the code after the if"
       }
     }
   },

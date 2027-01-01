@@ -10,6 +10,7 @@ use atto_borrow_checker::mir_v1::Producer;
 use atto_borrow_checker::ownership_programs_v1::{
     decode, judge, render, Outcome, Programs, Rendered,
 };
+use atto_borrow_checker::random_ownership_v1;
 use atto_borrow_checker::source_ownership_v1::{BORROW, BORROW_MUT_REQUIRED, MOVED};
 use atto_borrow_checker::source_precheck_v1::{check_source, Severity};
 use atto_borrow_checker::verdict_cache_v1::sha256;
@@ -284,4 +285,63 @@ fn a_corpus_with_a_silent_omission_is_refused() {
         assert_ne!(text, CORPUS, "{from}");
         assert!(decode(&parse_json(&text).unwrap()).is_err(), "{from}");
     }
+}
+
+#[test]
+fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
+    let document = parse_json(CORPUS).unwrap();
+    let random = |dialect: &str, seed: u64, count: usize| {
+        random_ownership_v1::corpus(&document, dialect, seed, count)
+    };
+    for dialect in ["rs", "llvm", "java"] {
+        let json = random(dialect, 1, 400).unwrap();
+        assert_eq!(json, random(dialect, 1, 400).unwrap());
+        assert_ne!(json, random(dialect, 2, 400).unwrap());
+        let programs = decode(&json).unwrap();
+        assert!(programs.dialects.values().all(|d| d.known.is_empty()));
+        let count = |fits: &dyn Fn(Option<&str>) -> bool| {
+            programs
+                .cases
+                .iter()
+                .filter(|case| fits(case.diagnostic.as_deref()))
+                .count()
+        };
+        assert_eq!(count(&|code| code.is_none()), 200);
+        assert!(count(&|code| code == Some(random_ownership_v1::MOVED)) >= 50);
+        assert!(count(&|code| code == Some(random_ownership_v1::CONFLICT)) >= 20);
+        let uses = |text: &str| {
+            programs
+                .cases
+                .iter()
+                .any(|case| case.main.iter().any(|line| line.trim().starts_with(text)))
+        };
+        // What `random_skip` lists for the dialect, and nothing else, is absent.
+        assert_eq!(uses("break;") && uses("continue;"), dialect != "java");
+        assert_eq!(uses("<<loan ") && uses("<<loan_mut "), dialect != "java");
+        assert_eq!(uses("c0 = new C();"), dialect != "llvm");
+        for case in &programs.cases {
+            let text = render(&programs, dialect, case).unwrap();
+            assert!(matches!(text, Rendered::Source(_)), "{}", case.id);
+        }
+    }
+    assert!(random("rs", 1, 0).is_err());
+    assert!(random("rs", 1, random_ownership_v1::MAX_CASES + 1).is_err());
+    assert!(random("cobol", 1, 1).is_err());
+}
+
+#[test]
+fn random_skip_names_known_parts_and_gives_a_reason() {
+    let with = |value: &str| {
+        let part = format!("\"random_skip\": {{\n        \"replace\": {value}");
+        let changed = CORPUS.replacen(
+            "\"random_skip\": {\n        \"replace\": \"a class variable cannot be given a new value\"",
+            &part,
+            1,
+        );
+        assert_ne!(changed, CORPUS);
+        return decode(&parse_json(&changed).unwrap()).is_ok();
+    };
+    assert!(with("\"why\""));
+    assert!(!with("null"));
+    assert!(!with("\"why\", \"lend\": \"why\""));
 }

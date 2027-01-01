@@ -83,4 +83,4 @@ jobs:
           strict=(); if [ "$COMPILER" = llvm ]; then strict=(--require-graphs); fi
           # The Java compiler targets Java 22; use the newest JDK on the runner.
           if [ -n "${JAVA_HOME_25_X64:-}" ]; then export JAVA_HOME=$JAVA_HOME_25_X64 PATH=$JAVA_HOME_25_X64/bin:$PATH; fi
-          checker/conformance/ownership-programs-v1/run.sh "$COMPILER" compiler "$RUNNER_TEMP/out" "${strict[@]}"
+          checker/conformance/ownership-programs-v1/run.sh "$COMPILER" compiler "$RUNNER_TEMP/out" "${strict[@]}" --random 1 1000

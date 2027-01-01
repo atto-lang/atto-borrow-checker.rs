@@ -15,6 +15,7 @@ use atto_borrow_checker::conformance_v1::{
 use atto_borrow_checker::conformance_v1::{EngineMode, Verdict};
 use atto_borrow_checker::hybrid_v1::Engine;
 use atto_borrow_checker::ownership_programs_v1::{self, Programs, Rendered};
+use atto_borrow_checker::random_ownership_v1;
 use atto_borrow_checker::verdict_cache_v1;
 use atto_borrow_checker::wire_v1::{self, parse_json, write_json, Json, MAX_DOCUMENT_BYTES};
 
@@ -41,6 +42,8 @@ const USAGE: &str = "usage:
   atto-borrow-conform check-programs <programs.json> <dialect> <report.jsonl|-> [--require-graphs]
       Compare that compiler's report on them with the expected verdicts.
       --require-graphs also fails a right verdict that no exported graph confirms.
+  atto-borrow-conform random-programs <programs.json> <dialect> <seed> <count>
+      Print the same document with random cases, for the two commands above.
   atto-borrow-conform registry
       Print the canonical code registry as TSV (code, class, families).";
 
@@ -466,6 +469,16 @@ fn load_programs(path: &str) -> Result<Programs, String> {
 }
 
 /// The directory must be new, so that a stale program can never be reported on.
+fn cmd_random_programs(path: &str, dialect: &str, seed: &str, count: &str) -> Result<bool, String> {
+    let seed = seed.parse().map_err(|e| format!("seed {seed:?}: {e}"))?;
+    let count = count.parse().map_err(|e| format!("count {count:?}: {e}"))?;
+    let document = random_ownership_v1::corpus(&parse_doc(path)?, dialect, seed, count)
+        .map_err(|e| format!("{path}: {e}"))?;
+    ownership_programs_v1::decode(&document).map_err(|e| format!("random programs: {e}"))?;
+    println!("{}", write_json(&document));
+    return Ok(true);
+}
+
 fn cmd_render_programs(path: &str, dialect: &str, dir: &str) -> Result<bool, String> {
     let programs = load_programs(path)?;
     let mut sources = Vec::new();
@@ -633,6 +646,9 @@ fn run(args: &[String]) -> Result<bool, String> {
         }
         ["check-programs", programs, dialect, report, "--require-graphs"] => {
             cmd_check_programs(programs, dialect, report, true)
+        }
+        ["random-programs", programs, dialect, seed, count] => {
+            cmd_random_programs(programs, dialect, seed, count)
         }
         ["registry"] => cmd_registry(),
         _ => Err(USAGE.to_string()),
