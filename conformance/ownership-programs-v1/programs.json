@@ -63,8 +63,8 @@
         "mixed": "fnc mixed(mut C a, rebind C b): int { a.x = b.y; return a.x; }",
         "mixed_rev": "fnc mixed_rev(rebind C a, mut C b): int { b.x = a.y; return b.x; }",
         "two": "fnc two(mut C a, mut C b): int { a.x = b.y; return a.x; }",
-        "eat": "fnc eat(C c): int { return c.x; }",
-        "eat_and_look": "fnc eat_and_look(C a, rebind C b): int { return a.x + b.y; }"
+        "eat": "fnc eat(rebind C c): int { return c.x; }",
+        "eat_and_look": "fnc eat_and_look(rebind C a, rebind C b): int { return a.x + b.y; }"
       }
     },
     "java": {
