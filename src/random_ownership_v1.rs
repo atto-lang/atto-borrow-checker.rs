@@ -20,7 +20,8 @@
 //!
 //! An arrow loan ends when its variable is set again or goes out of scope, and a
 //! compiler may end it at the last use. A program is kept only if both readings
-//! give the same verdict.
+//! give the same verdict. The same holds for `try`: a compiler may assume that any
+//! statement in it can throw, or only `throw`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,10 +47,12 @@ pub struct Skip {
     pub match_: bool,
     /// `let a <- b` and `set a <- b`, which borrow, and `set a <- take! b`.
     pub arrow: bool,
+    /// `try` with `catch`, and `throw`.
+    pub try_: bool,
 }
 
 impl Skip {
-    pub const NAMES: [&'static str; 5] = ["arrow", "jump", "loan", "match", "replace"];
+    pub const NAMES: [&'static str; 6] = ["arrow", "jump", "loan", "match", "replace", "try"];
 
     pub fn of<'a>(names: impl Iterator<Item = &'a str>) -> Result<Skip, String> {
         let mut skip = Skip::default();
@@ -60,6 +63,7 @@ impl Skip {
                 "jump" => skip.jump = true,
                 "match" => skip.match_ = true,
                 "replace" => skip.replace = true,
+                "try" => skip.try_ = true,
                 _ => return Err(format!("random_skip: unknown part {name:?}")),
             }
         }
@@ -138,6 +142,9 @@ enum Stmt {
     If(u64, Vec<Stmt>, Vec<Stmt>),
     Match(Vec<Vec<Stmt>>),
     While(Var, Vec<Stmt>),
+    /// `try` and its `catch` block.
+    Try(Vec<Stmt>, Vec<Stmt>),
+    Throw,
     Break,
     Continue,
     Return(Var),
@@ -160,6 +167,8 @@ struct Writer {
     random: Random,
     skip: Skip,
     kinds: Vec<Kind>,
+    /// Writing the checked block of a `try`.
+    in_try: bool,
 }
 
 impl Writer {
@@ -221,6 +230,24 @@ impl Writer {
                 let statement = self.arrow(&mut scope, owner);
                 out.push(statement);
                 continue;
+            }
+            if !self.skip.try_ && depth < 3 && self.random.below(12) == 0 {
+                let (body, handler) = (1 + self.random.below(4), self.random.below(3));
+                // No `break` or `continue` may leave a `try`: rs has no such jump.
+                let outer = std::mem::replace(&mut self.in_try, true);
+                let body = self.block(&scope, depth + 1, body, false);
+                self.in_try = outer;
+                let handler = self.block(&scope, depth + 1, handler, false);
+                let leaves = leaves(&body) && leaves(&handler);
+                out.push(Stmt::Try(body, handler));
+                if leaves {
+                    return out;
+                }
+                continue;
+            }
+            if self.in_try && depth > 1 && self.random.below(6) == 0 {
+                out.push(Stmt::Throw);
+                return out;
             }
             match roll {
                 0..=7 => {
@@ -325,7 +352,8 @@ impl Writer {
 
 fn leaves(block: &[Stmt]) -> bool {
     return match block.last() {
-        Some(Stmt::Break | Stmt::Continue | Stmt::Return(_)) => true,
+        Some(Stmt::Break | Stmt::Continue | Stmt::Return(_) | Stmt::Throw) => true,
+        Some(Stmt::Try(body, handler)) => leaves(body) && leaves(handler),
         Some(Stmt::If(_, yes, no)) => leaves(yes) && leaves(no),
         Some(Stmt::Match(arms)) => arms.iter().all(|arm| leaves(arm)),
         _ => false,
@@ -345,6 +373,16 @@ struct Node<'a> {
 #[derive(Default)]
 struct Graph<'a> {
     nodes: Vec<Node<'a>>,
+    /// Any statement in a `try` may throw, not only `throw`.
+    all_throw: bool,
+}
+
+/// Where the jumps of a block lead.
+#[derive(Clone, Copy, Default)]
+struct Exits {
+    /// `continue` and `break`.
+    around: Option<(usize, usize)>,
+    handler: Option<usize>,
 }
 
 impl<'a> Graph<'a> {
@@ -362,16 +400,11 @@ impl<'a> Graph<'a> {
     }
 
     /// Add a branch after `from`, like [`Graph::block`].
-    fn arms(
-        &mut self,
-        arms: &[&'a [Stmt]],
-        from: usize,
-        loop_ends: Option<(usize, usize)>,
-    ) -> Option<usize> {
+    fn arms(&mut self, arms: &[&'a [Stmt]], from: usize, exits: Exits) -> Option<usize> {
         let test = self.add(None, &[from]);
         let ends: Vec<usize> = arms
             .iter()
-            .filter_map(|arm| self.block(arm, test, loop_ends))
+            .filter_map(|arm| self.block(arm, test, exits))
             .collect();
         if ends.is_empty() {
             return None;
@@ -385,37 +418,67 @@ impl<'a> Graph<'a> {
 
     /// Add a block after `from`. Returns the node after which execution goes
     /// on, or `None` when every path has left the block.
-    fn block(
-        &mut self,
-        block: &'a [Stmt],
-        from: usize,
-        loop_ends: Option<(usize, usize)>,
-    ) -> Option<usize> {
+    fn block(&mut self, block: &'a [Stmt], from: usize, exits: Exits) -> Option<usize> {
         let mut at = from;
         for statement in block {
             match statement {
-                Stmt::If(_, yes, no) => at = self.arms(&[yes, no], at, loop_ends)?,
+                Stmt::If(_, yes, no) => at = self.arms(&[yes, no], at, exits)?,
                 Stmt::Match(arms) => {
                     let arms: Vec<&[Stmt]> = arms.iter().map(Vec::as_slice).collect();
-                    at = self.arms(&arms, at, loop_ends)?;
+                    at = self.arms(&arms, at, exits)?;
                 }
                 Stmt::While(_, body) => {
                     let test = self.add(None, &[at]);
                     let exit = self.add(None, &[test]);
                     declared(body, &mut self.nodes[test].ended);
                     declared(body, &mut self.nodes[exit].ended);
-                    if let Some(end) = self.block(body, test, Some((test, exit))) {
+                    let inner = Exits {
+                        around: Some((test, exit)),
+                        ..exits
+                    };
+                    if let Some(end) = self.block(body, test, inner) {
                         self.nodes[end].next.push(test);
                     }
                     at = exit;
                 }
+                Stmt::Try(body, handler) => {
+                    let caught = self.add(None, &[]);
+                    declared(body, &mut self.nodes[caught].ended);
+                    if self.all_throw {
+                        self.nodes[at].next.push(caught);
+                        // An error of another type passes this handler.
+                        self.nodes[caught].next.extend(exits.handler);
+                    }
+                    let inner = Exits {
+                        handler: Some(caught),
+                        ..exits
+                    };
+                    let ends = [
+                        self.block(body, at, inner),
+                        self.block(handler, caught, exits),
+                    ];
+                    let ends: Vec<usize> = ends.into_iter().flatten().collect();
+                    if ends.is_empty() {
+                        return None;
+                    }
+                    at = self.add(None, &ends);
+                    declared(body, &mut self.nodes[at].ended);
+                    declared(handler, &mut self.nodes[at].ended);
+                }
                 _ => {
                     let node = self.add(Some(statement), &[at]);
-                    let (test, exit) = loop_ends.unwrap_or_default();
+                    let (test, exit) = exits.around.unwrap_or_default();
+                    if self.all_throw || matches!(statement, Stmt::Throw) {
+                        self.nodes[node].next.extend(exits.handler);
+                    }
+                    if self.all_throw {
+                        // It may also fail before it has done anything.
+                        self.nodes[at].next.extend(exits.handler);
+                    }
                     match statement {
                         Stmt::Break => self.nodes[node].next.push(exit),
                         Stmt::Continue => self.nodes[node].next.push(test),
-                        Stmt::Return(_) => {}
+                        Stmt::Return(_) | Stmt::Throw => {}
                         _ => {
                             at = node;
                             continue;
@@ -443,6 +506,10 @@ fn declared(block: &[Stmt], out: &mut Vec<Var>) {
             }
             Stmt::Match(arms) => arms.iter().for_each(|arm| declared(arm, out)),
             Stmt::While(_, body) => declared(body, out),
+            Stmt::Try(body, handler) => {
+                declared(body, out);
+                declared(handler, out);
+            }
             _ => {}
         }
     }
@@ -522,11 +589,15 @@ impl Past {
 }
 
 /// Every diagnostic that some path through the program deserves. With `early`,
-/// an arrow loan ends at its last use.
-fn diagnostics(body: &[Stmt], early: bool) -> BTreeSet<&'static str> {
-    let mut graph = Graph::default();
+/// an arrow loan ends at its last use. With `all_throw`, any statement in a
+/// `try` may throw.
+fn diagnostics(body: &[Stmt], early: bool, all_throw: bool) -> BTreeSet<&'static str> {
+    let mut graph = Graph {
+        all_throw,
+        ..Graph::default()
+    };
     let start = graph.add(None, &[]);
-    graph.block(body, start, None);
+    graph.block(body, start, Exits::default());
     let needed = needed(&graph);
     let mut loans: BTreeMap<Var, (Var, bool)> = BTreeMap::new();
     for node in &graph.nodes {
@@ -644,7 +715,13 @@ fn step(
                 }
             }
         }
-        Stmt::If(..) | Stmt::Match(..) | Stmt::While(..) | Stmt::Break | Stmt::Continue => {}
+        Stmt::If(..)
+        | Stmt::Match(..)
+        | Stmt::While(..)
+        | Stmt::Try(..)
+        | Stmt::Throw
+        | Stmt::Break
+        | Stmt::Continue => {}
     }
     if before.iter().any(|(name, _)| owned.contains(name)) {
         found.insert(UNSETTLED);
@@ -660,6 +737,9 @@ fn moves_outer_owner(block: &[Stmt], first_inner: Option<Var>) -> bool {
         Stmt::Match(arms) => arms.iter().any(|arm| moves_outer_owner(arm, first_inner)),
         // Variables are numbered in order, so those after the counter are inner.
         Stmt::While(counter, body) => moves_outer_owner(body, Some(*counter)),
+        Stmt::Try(body, handler) => {
+            moves_outer_owner(body, first_inner) || moves_outer_owner(handler, first_inner)
+        }
         Stmt::Move { from, .. } | Stmt::Hand { from, .. } => {
             first_inner.is_some_and(|first| *from < first)
         }
@@ -676,7 +756,7 @@ fn moves_outer_owner(block: &[Stmt], first_inner: Option<Var>) -> bool {
 /// some path?
 fn breaks_at_once(block: &[Stmt]) -> bool {
     return block.iter().any(|statement| match statement {
-        Stmt::If(_, yes, no) => breaks_at_once(yes) || breaks_at_once(no),
+        Stmt::If(_, yes, no) | Stmt::Try(yes, no) => breaks_at_once(yes) || breaks_at_once(no),
         Stmt::Match(arms) => arms.iter().any(|arm| breaks_at_once(arm)),
         Stmt::While(_, body) => {
             breaks_at_once(body)
@@ -691,7 +771,7 @@ fn breaks_at_once(block: &[Stmt]) -> bool {
 /// Does the block hold such a statement for its own loop?
 fn jumps(block: &[Stmt], fits: &dyn Fn(&Stmt) -> bool) -> bool {
     return block.iter().any(|statement| match statement {
-        Stmt::If(_, yes, no) => jumps(yes, fits) || jumps(no, fits),
+        Stmt::If(_, yes, no) | Stmt::Try(yes, no) => jumps(yes, fits) || jumps(no, fits),
         Stmt::Match(arms) => arms.iter().any(|arm| jumps(arm, fits)),
         other => fits(other),
     });
@@ -702,8 +782,12 @@ fn verdict(body: &[Stmt]) -> Option<Option<&'static str>> {
     if breaks_at_once(body) {
         return None;
     }
-    let found = diagnostics(body, true);
-    if found != diagnostics(body, false) {
+    let found = diagnostics(body, true, false);
+    let readings = [(true, true), (false, false), (false, true)];
+    if readings
+        .iter()
+        .any(|(early, all_throw)| found != diagnostics(body, *early, *all_throw))
+    {
         return None;
     }
     if found.len() > 1 || found.contains(UNSETTLED) {
@@ -803,6 +887,14 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
                 write_block(body, kinds, indent + 1, out);
                 "}".to_string()
             }
+            Stmt::Try(body, handler) => {
+                out.push(format!("{pad}try {{"));
+                write_block(body, kinds, indent + 1, out);
+                out.push(format!("{pad}}} catch (Error e{indent}) {{"));
+                write_block(handler, kinds, indent + 1, out);
+                "}".to_string()
+            }
+            Stmt::Throw => "throw new Error(\"stop\");".to_string(),
             Stmt::Break => "break;".to_string(),
             Stmt::Continue => "continue;".to_string(),
             Stmt::Return(var) => format!("return k + {}.x;", name(var)),
@@ -823,6 +915,7 @@ pub fn cases(seed: u64, count: usize, skip: Skip) -> Vec<RandomCase> {
         random: Random(seed),
         skip,
         kinds: Vec::new(),
+        in_try: false,
     };
     let (mut valid, mut invalid) = (0, 0);
     let mut out = Vec::new();
@@ -1105,6 +1198,45 @@ mod tests {
         let program = |last: Stmt| verdict(&[start.clone(), vec![last]].concat());
         assert_eq!(program(Stmt::Read(1)), Some(None));
         assert_eq!(program(Stmt::Read(0)), Some(Some(MOVED)));
+    }
+
+    #[test]
+    fn a_handler_sees_what_a_throwing_path_did() {
+        let throw_after = |statement: Stmt| Stmt::If(1, vec![statement, Stmt::Throw], vec![]);
+        let program = |body: Vec<Stmt>, handler: Vec<Stmt>, last: Stmt| {
+            return verdict(&[Stmt::New(0), Stmt::Try(body, handler), last]);
+        };
+        let moves = vec![throw_after(moved(1, 0))];
+        let in_handler = program(moves.clone(), vec![Stmt::Read(0)], Stmt::Break);
+        assert_eq!(in_handler, Some(Some(MOVED)));
+        // The normal path still has the owner, and the handler gives it a new one.
+        let revived = program(moves, vec![Stmt::Replace(0)], Stmt::Read(0));
+        assert_eq!(revived, Some(None));
+        // The other way round: gone when nothing was thrown.
+        let body = vec![throw_after(Stmt::Read(0)), moved(1, 0)];
+        let gone = program(body, vec![Stmt::Replace(0)], Stmt::Read(0));
+        assert_eq!(gone, Some(Some(MOVED)));
+        // Wrong only if a statement other than `throw` can throw.
+        let quiet = program(vec![moved(1, 0)], vec![Stmt::Read(0)], Stmt::Return(0));
+        assert_eq!(
+            quiet,
+            Some(Some(MOVED)),
+            "the last read is wrong either way"
+        );
+        let quiet = program(
+            vec![moved(1, 0), Stmt::Return(1)],
+            vec![Stmt::Read(0)],
+            Stmt::New(2),
+        );
+        assert_eq!(quiet, None);
+    }
+
+    #[test]
+    fn a_handler_that_may_fail_first_has_no_clear_verdict() {
+        let inner = Stmt::Try(vec![moved(1, 0)], vec![Stmt::Replace(0)]);
+        let body = vec![inner, Stmt::Replace(0)];
+        let program = vec![Stmt::New(0), Stmt::Try(body, vec![]), Stmt::Read(0)];
+        assert_eq!(verdict(&program), None);
     }
 
     #[test]
