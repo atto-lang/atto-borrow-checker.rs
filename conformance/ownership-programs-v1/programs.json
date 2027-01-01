@@ -291,7 +291,7 @@
       "main": [
         "let mut C c = new C();",
         "let int k = 0;",
-        "if c.x > 0 do k = look(<<lend c>>); else k = look(<<lend c>>) + 1; fi",
+        "if c.x > 0 do set k <- look(<<lend c>>); else set k <- look(<<lend c>>) + 1; fi",
         "return k + c.x;"
       ]
     },
@@ -303,7 +303,7 @@
       "main": [
         "let mut C c = new C();",
         "let int k = 0;",
-        "while k < 3 do k = k + look(<<lend c>>); done",
+        "while k < 3 do set k <- k + look(<<lend c>>); done",
         "return k + c.x;"
       ]
     },
@@ -315,7 +315,7 @@
       "main": [
         "let mut C c = new C();",
         "let int k = 0;",
-        "while k < 3 do k = k + 1; bump(<<lend_mut c>>); done",
+        "while k < 3 do set k <- k + 1; bump(<<lend_mut c>>); done",
         "return c.x;"
       ]
     },
@@ -338,7 +338,7 @@
       "main": [
         "let mut C c = new C();",
         "let int k = 0;",
-        "if c.x > 0 do let mut C d = <<take c>>; k = d.x; else let mut C e = <<take c>>; k = e.y; fi",
+        "if c.x > 0 do let mut C d = <<take c>>; set k <- d.x; else let mut C e = <<take c>>; set k <- e.y; fi",
         "return k;"
       ]
     },
@@ -349,7 +349,7 @@
       "diagnostic": null,
       "main": [
         "let int k = 0;",
-        "while k < 3 do let mut C c = new C(); let mut C d = <<take c>>; k = k + d.x; done",
+        "while k < 3 do let mut C c = new C(); let mut C d = <<take c>>; set k <- k + d.x; done",
         "return k;"
       ]
     },
@@ -407,7 +407,7 @@
         "let mut C c = new C();",
         "<<loan v c>>",
         "let int k = 0;",
-        "if c.y > 1 do c.x = 5; k = c.x; else k = v.x; fi",
+        "if c.y > 1 do c.x = 5; set k <- c.x; else set k <- v.x; fi",
         "return k;"
       ]
     },
@@ -431,7 +431,7 @@
       "main": [
         "let mut C c = new C();",
         "let int k = 0;",
-        "while k < 3 do <<loan v c>> k = k + v.x; c.y = k; done",
+        "while k < 3 do <<loan v c>> set k <- k + v.x; c.y = k; done",
         "return c.y;"
       ]
     },
@@ -458,7 +458,7 @@
         "let mut C c = new C();",
         "<<loan v c>>",
         "let int k = v.x;",
-        "if k > 0 do let mut C d = <<take c>>; k = k + d.y; fi",
+        "if k > 0 do let mut C d = <<take c>>; set k <- k + d.y; fi",
         "return k;"
       ]
     },
@@ -470,7 +470,7 @@
       "main": [
         "let mut C c = new C();",
         "let int k = 0;",
-        "if c.x > 0 do if c.y > 1 do let mut C d = <<take c>>; k = d.x; else let mut C e = <<take c>>; k = e.y; fi else let mut C f = <<take c>>; k = f.x; fi",
+        "if c.x > 0 do if c.y > 1 do let mut C d = <<take c>>; set k <- d.x; else let mut C e = <<take c>>; set k <- e.y; fi else let mut C f = <<take c>>; set k <- f.x; fi",
         "return k;"
       ]
     },
@@ -481,7 +481,7 @@
       "diagnostic": null,
       "main": [
         "let int k = 0;",
-        "while k < 5 do let mut C c = new C(); k = k + 1; if k > 3 do continue; fi let mut C d = <<take c>>; k = k + d.x; done",
+        "while k < 5 do let mut C c = new C(); set k <- k + 1; if k > 3 do continue; fi let mut C d = <<take c>>; set k <- k + d.x; done",
         "return k;"
       ]
     },
@@ -492,7 +492,7 @@
       "diagnostic": null,
       "main": [
         "let int k = 0;",
-        "while k < 5 do let mut C c = new C(); k = k + 1; if k > 2 do let mut C d = <<take c>>; k = k + d.y; break; fi k = k + c.x; done",
+        "while k < 5 do let mut C c = new C(); set k <- k + 1; if k > 2 do let mut C d = <<take c>>; set k <- k + d.y; break; fi set k <- k + c.x; done",
         "return k;"
       ]
     },
@@ -551,7 +551,7 @@
         "let mut C c = new C();",
         "let mut C d = <<take c>>;",
         "let int k = 0;",
-        "if d.x > 0 do k = c.x; fi",
+        "if d.x > 0 do set k <- c.x; fi",
         "return k;"
       ]
     },
@@ -564,7 +564,7 @@
         "let mut C c = new C();",
         "let mut C d = <<take c>>;",
         "let int k = 0;",
-        "while k < 3 do k = k + look(<<lend c>>); done",
+        "while k < 3 do set k <- k + look(<<lend c>>); done",
         "return d.x;"
       ]
     },
@@ -576,7 +576,7 @@
       "main": [
         "let mut C c = new C();",
         "let int k = 0;",
-        "if k > 0 do let mut C d = <<take c>>; k = d.x; fi",
+        "if k > 0 do let mut C d = <<take c>>; set k <- d.x; fi",
         "return k + c.x;"
       ]
     },
@@ -588,7 +588,7 @@
       "main": [
         "let mut C c = new C();",
         "let int k = 0;",
-        "if k > 0 do let mut C d = <<take c>>; k = d.x; else let mut C e = <<take c>>; k = e.x; fi",
+        "if k > 0 do let mut C d = <<take c>>; set k <- d.x; else let mut C e = <<take c>>; set k <- e.x; fi",
         "return k + c.x;"
       ]
     },
@@ -600,7 +600,7 @@
       "main": [
         "let mut C c = new C();",
         "let int k = 0;",
-        "while k < 3 do let mut C d = <<take c>>; k = k + d.x; done",
+        "while k < 3 do let mut C d = <<take c>>; set k <- k + d.x; done",
         "return k;"
       ]
     },
@@ -612,7 +612,7 @@
       "main": [
         "let mut C c = new C();",
         "let int k = 0;",
-        "while k < 3 do k = k + c.x; if k > 1 do let mut C d = <<take c>>; k = k + d.x; continue; fi k = k + 1; done",
+        "while k < 3 do set k <- k + c.x; if k > 1 do let mut C d = <<take c>>; set k <- k + d.x; continue; fi set k <- k + 1; done",
         "return k;"
       ]
     },
@@ -745,7 +745,7 @@
       "main": [
         "let mut C c = new C();",
         "let int k = 0;",
-        "if c.x > 0 do if c.y > 5 do let mut C d = <<take c>>; k = d.x; fi fi",
+        "if c.x > 0 do if c.y > 5 do let mut C d = <<take c>>; set k <- d.x; fi fi",
         "return k + c.x;"
       ]
     },
@@ -756,7 +756,7 @@
       "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
       "main": [
         "let int k = 0;",
-        "while k < 3 do let mut C c = new C(); k = k + 1; if k > 1 do continue; fi let mut C d = <<take c>>; k = k + d.x + c.x; done",
+        "while k < 3 do let mut C c = new C(); set k <- k + 1; if k > 1 do continue; fi let mut C d = <<take c>>; set k <- k + d.x + c.x; done",
         "return k;"
       ]
     },
@@ -769,7 +769,7 @@
         "let mut C c = new C();",
         "<<loan v c>>",
         "let int k = 0;",
-        "if k > 0 do let mut C d = <<take c>>; k = d.x; fi",
+        "if k > 0 do let mut C d = <<take c>>; set k <- d.x; fi",
         "return k + v.x;"
       ]
     },
@@ -795,7 +795,7 @@
         "let mut C c = new C();",
         "<<loan v c>>",
         "let int k = 0;",
-        "while k < 3 do k = k + v.x; c.x = 2; done",
+        "while k < 3 do set k <- k + v.x; c.x = 2; done",
         "return k;"
       ]
     },
@@ -833,7 +833,7 @@
         "let mut C c = new C();",
         "<<loan_mut w c>>",
         "let int k = 0;",
-        "while k < 3 do w.x = 4; k = k + 1 + c.x; done",
+        "while k < 3 do w.x = 4; set k <- k + 1 + c.x; done",
         "return k;"
       ]
     },
@@ -884,7 +884,7 @@
       "main": [
         "let int k = 0;",
         "while k < 2 do",
-        "  k = k + 1;",
+        "  set k <- k + 1;",
         "  let mut C c = new C();",
         "  <<send c>>",
         "done",
@@ -935,7 +935,7 @@
         "let mut C c = new C();",
         "let int k = 0;",
         "while k < 2 do",
-        "  k = k + 1;",
+        "  set k <- k + 1;",
         "  <<send c>>",
         "done",
         "return k;"
@@ -974,7 +974,7 @@
       "diagnostic": null,
       "main": [
         "let int k = <<mail>>.x;",
-        "k = k + look(<<lend mail>>);"
+        "set k <- k + look(<<lend mail>>);"
       ]
     },
     {
@@ -1052,7 +1052,7 @@
       "main": [
         "let int n = 0;",
         "while n < 2 do",
-        "  n = n + 1;",
+        "  set n <- n + 1;",
         "  <<send mail>>",
         "done"
       ]

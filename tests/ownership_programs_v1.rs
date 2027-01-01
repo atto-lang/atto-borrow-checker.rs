@@ -334,11 +334,14 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
             assert_eq!(uses(text), dialect != "llvm", "{text}");
         }
         assert_eq!(uses("<<loan ") && uses("<<loan_mut "), dialect != "java");
-        assert_eq!(uses("c0 = new C();"), dialect != "llvm");
+        assert_eq!(uses("set c0 <- new C();"), dialect != "llvm");
         assert_eq!(uses("do match k over"), dialect != "llvm");
         let values = ["java", "cranelift"].contains(&dialect);
-        assert_eq!(uses("k = if k >") && uses("k = match k over"), values);
-        let chosen = |line: &String| line.contains(" = if k > ") && line.contains(" then ");
+        assert_eq!(
+            uses("set k <- if k >") && uses("set k <- match k over"),
+            values
+        );
+        let chosen = |line: &String| line.contains("if k > ") && line.contains(" then ");
         for line in programs.cases.iter().flat_map(|case| &case.main) {
             // atto-spec chapter 27: an arm of a value `if` is pure.
             assert!(!chosen(line) || !line.contains("lend_mut"), "{line}");
