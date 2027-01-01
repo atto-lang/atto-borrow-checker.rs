@@ -28,6 +28,7 @@ const SPELLINGS: &[(&str, usize)] = &[
     ("lend_mut", 1),
     ("loan", 2),
     ("loan_mut", 2),
+    ("send", 1),
     ("take", 1),
 ];
 
@@ -53,6 +54,10 @@ pub struct Programs {
     prelude: Vec<String>,
     /// Methods of that class. A program gets only those that it calls.
     methods: BTreeMap<String, Option<String>>,
+    /// The actor that receives what `<<send c>>` sends, and the statement that
+    /// starts it. Only a program that sends gets them.
+    actor: Vec<String>,
+    start: String,
     pub dialects: BTreeMap<String, Dialect>,
     pub cases: Vec<Case>,
 }
@@ -120,6 +125,10 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
     if methods.values().any(Option::is_none) {
         return Err(wire("methods", "a method needs a source text"));
     }
+    let mut a = Fields::of(f.req("actor")?, "actor")?;
+    let actor = strings(a.arr("source")?, "actor")?;
+    let start = a.str("start")?.to_string();
+    a.finish()?;
     let mut cases = Vec::new();
     let mut ids = BTreeSet::new();
     for (index, value) in f.arr("cases")?.iter().enumerate() {
@@ -208,6 +217,8 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
     let programs = Programs {
         prelude,
         methods,
+        actor,
+        start,
         dialects,
         cases,
     };
@@ -291,11 +302,22 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
             }
         }
     }
+    let sends = source.contains("<<send ");
+    if sends {
+        out.push_str(&programs.actor.join("\n"));
+        out.push('\n');
+    }
     if !missing.is_empty() {
         let missing: Vec<String> = missing.into_iter().collect();
         return Ok(Rendered::Gap(missing.join(", ")));
     }
-    out.push_str("pub fnc main(): int {\n");
+    if sends {
+        out.push_str("pub susp fnc main(): int {\n  ");
+        out.push_str(&programs.start);
+        out.push('\n');
+    } else {
+        out.push_str("pub fnc main(): int {\n");
+    }
     out.push_str(&body);
     out.push_str("}\n");
     return Ok(Rendered::Source(out));

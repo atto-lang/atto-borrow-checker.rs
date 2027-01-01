@@ -10,6 +10,14 @@
     "grow": "  pub fnc grow(): int { self.x = self.x + 1; return self.x; }",
     "sum": "  pub fnc sum(): int { return self.x + self.y; }"
   },
+  "actor": {
+    "source": [
+      "define actor Sink as",
+      "  receive(ActorMail<C> mail): void { return; }",
+      "end"
+    ],
+    "start": "val sink = await spawn Sink();"
+  },
   "dialects": {
     "spec": {
       "status": "atto-spec call syntax: read loans are implicit, borrow! lends for writing, take! moves. For the source rules, not for a compiler that has not adopted it yet.",
@@ -19,7 +27,8 @@
         "take": "take! $1",
         "loan": null,
         "loan_mut": null,
-        "bind": "let mut C $1 <- $2;"
+        "bind": "let mut C $1 <- $2;",
+        "send": "sink.send(take! $1);"
       },
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",
@@ -41,7 +50,8 @@
         "take": "rt take $1",
         "loan": "val $1 = borrow! $2;",
         "loan_mut": "val $1 = borrow! mut $2;",
-        "bind": null
+        "bind": null,
+        "send": null
       },
       "helpers": {
         "look": "fnc look(borrow C c): int { return c.x; }",
@@ -57,6 +67,7 @@
       "random_skip": {
         "match": "the C++ compiler has no match statement",
         "replace": "a class variable cannot be given a new value",
+        "send": "general actors go through the frontend that the cranelift dialect tests",
         "arrow": "`a <- b` does not borrow an object yet",
         "try": "the C++ compiler supports `try` only in a few fixed forms"
       }
@@ -69,7 +80,8 @@
         "take": "take! $1",
         "loan": "val $1 = borrow! $2;",
         "loan_mut": "val $1 = borrow! mut $2;",
-        "bind": "let mut C $1 <- $2;"
+        "bind": "let mut C $1 <- $2;",
+        "send": null
       },
       "helpers": {
         "look": "fnc look(rebind C c): int { return c.x; }",
@@ -81,6 +93,9 @@
         "eat": "fnc eat(rebind C c): int { return c.x; }",
         "make": "fnc make(rebind C c): C { return c; }",
         "eat_and_look": "fnc eat_and_look(rebind C a, rebind C b): int { return a.x + b.y; }"
+      },
+      "random_skip": {
+        "send": "not written for this compiler yet"
       }
     },
     "java": {
@@ -91,7 +106,8 @@
         "take": "take! $1",
         "loan": "val $1 = borrow! $2;",
         "loan_mut": "val $1 = borrow! mut $2;",
-        "bind": "let mut C $1 <- $2;"
+        "bind": "let mut C $1 <- $2;",
+        "send": null
       },
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",
@@ -111,6 +127,7 @@
         "ok-move-after-loan-in-branch": "a named loan lasts until the end of its scope, not until its last use"
       },
       "random_skip": {
+        "send": "an actor may not use a class from its own file, and these programs are one file",
         "loan": "a named loan lasts until the end of its scope, not until its last use"
       }
     },
@@ -122,7 +139,8 @@
         "take": "take! $1",
         "loan": "val $1 = borrow! $2;",
         "loan_mut": "val $1 = borrow! mut $2;",
-        "bind": "let mut C $1 <- $2;"
+        "bind": "let mut C $1 <- $2;",
+        "send": "sink.send(take! $1);"
       },
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",
@@ -803,6 +821,136 @@
         "let int k = 0;",
         "while k < 3 do w.x = 4; k = k + 1 + c.x; done",
         "return k;"
+      ]
+    },
+    {
+      "id": "ok-send",
+      "title": "A sent object belongs to the actor",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "<<send c>>",
+        "return 0;"
+      ]
+    },
+    {
+      "id": "ok-send-after-loan",
+      "title": "An object can be sent after the last use of its loan",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int k = look(<<lend c>>);",
+        "<<send c>>",
+        "return k;"
+      ]
+    },
+    {
+      "id": "ok-send-in-both-branches",
+      "title": "Each branch sends the object once",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "if k > 1 do",
+        "  <<send c>>",
+        "else",
+        "  <<send c>>",
+        "fi",
+        "return k;"
+      ]
+    },
+    {
+      "id": "ok-send-new-object-per-round",
+      "title": "Each round sends its own object",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let int k = 0;",
+        "while k < 2 do",
+        "  k = k + 1;",
+        "  let mut C c = new C();",
+        "  <<send c>>",
+        "done",
+        "return k;"
+      ]
+    },
+    {
+      "id": "reject-use-after-send",
+      "title": "The sender cannot read what it sent",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "<<send c>>",
+        "return c.x;"
+      ]
+    },
+    {
+      "id": "reject-send-twice",
+      "title": "An object can be sent once",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "<<send c>>",
+        "<<send c>>",
+        "return 0;"
+      ]
+    },
+    {
+      "id": "reject-send-after-move",
+      "title": "A moved object cannot be sent",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let mut C d = <<take c>>;",
+        "<<send c>>",
+        "return d.x;"
+      ]
+    },
+    {
+      "id": "reject-send-in-loop",
+      "title": "The second round would send the object again",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "while k < 2 do",
+        "  k = k + 1;",
+        "  <<send c>>",
+        "done",
+        "return k;"
+      ]
+    },
+    {
+      "id": "reject-read-after-send-in-branch",
+      "title": "A branch that sends the object may have run",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "if k > 1 do",
+        "  <<send c>>",
+        "fi",
+        "return c.x;"
+      ]
+    },
+    {
+      "id": "reject-send-while-lent",
+      "title": "An object cannot be sent while a loan of it is still used",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut C c = new C();",
+        "<<loan v c>>",
+        "<<send c>>",
+        "return v.x;"
       ]
     }
   ]
