@@ -170,6 +170,8 @@ struct Writer {
     kinds: Vec<Kind>,
     /// Writing the checked block of a `try`.
     in_try: bool,
+    /// In a `try` or its `catch` block.
+    guarded: bool,
     /// In a `finally` block, which only ends normally here. What a `return`
     /// or `throw` in it does to the first one is another question.
     in_last: bool,
@@ -251,9 +253,11 @@ impl Writer {
                 let (body, handler) = (1 + self.random.below(4), self.random.below(3));
                 // No `break` or `continue` may leave a `try`: rs has no such jump.
                 let outer = std::mem::replace(&mut self.in_try, true);
+                let guarded = std::mem::replace(&mut self.guarded, true);
                 let body = self.block(&scope, depth + 1, body, false);
                 self.in_try = outer;
                 let handler = self.block(&scope, depth + 1, handler, false);
+                self.guarded = guarded;
                 let last = self.last_block(&scope, depth + 1);
                 let leaves = leaves(&body) && leaves(&handler);
                 out.push(Stmt::Try(body, handler, last));
@@ -266,17 +270,21 @@ impl Writer {
                 out.push(Stmt::Throw);
                 return out;
             }
-            if in_loop && !self.skip.jump && self.random.below(8) == 0 {
-                // A jump on some paths only. A loop that always ends in its
-                // first run is often thrown away, so a bare jump is rare.
+            let jumps = in_loop && !self.skip.jump;
+            let leaves_early = self.guarded && !self.in_last;
+            if (jumps || leaves_early) && self.random.below(6) == 0 {
+                // An exit on some paths only. Code after it can still run, so
+                // this tests what the exit does more often than a bare one.
                 let limit = 1 + self.random.below(6) as u64;
-                let before = self.random.below(2);
+                let before = self.random.below(3);
                 let mut path = self.block(&scope, 3, before, false);
                 if !leaves(&path) {
-                    path.push(if self.random.below(2) == 0 {
-                        Stmt::Break
-                    } else {
-                        Stmt::Continue
+                    let way = self.random.below(2) == 0;
+                    path.push(match (jumps, self.in_try) {
+                        (true, _) if way => Stmt::Break,
+                        (true, _) => Stmt::Continue,
+                        (false, true) if way => Stmt::Throw,
+                        (false, _) => Stmt::Return(any),
                     });
                 }
                 out.push(Stmt::If(limit, path, vec![]));
@@ -995,6 +1003,7 @@ pub fn cases(seed: u64, count: usize, skip: Skip) -> Vec<RandomCase> {
         skip,
         kinds: Vec::new(),
         in_try: false,
+        guarded: false,
         in_last: false,
     };
     let (mut valid, mut invalid) = (0, 0);
