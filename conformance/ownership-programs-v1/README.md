@@ -1,7 +1,7 @@
 # Shared ownership programs
 
-57 small programs that ask every Atto compiler the same ownership questions:
-28 valid ones and 29 that must be rejected. Each case has one expected verdict.
+65 small programs that ask every Atto compiler the same ownership questions:
+32 valid ones and 33 that must be rejected. Each case has one expected verdict.
 The body of `main` is written once, with placeholders for the operations that
 compilers still spell differently:
 
@@ -82,14 +82,18 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
-| java | 39 | 14 | 0 | 4 |
-| llvm | 57 | 0 | 0 | 0 |
-| rs | 51 | 6 | 0 | 0 |
+| java | 39 | 22 | 0 | 4 |
+| llvm | 57 | 0 | 8 | 0 |
+| rs | 51 | 14 | 0 | 0 |
 
-Every compiler can write all 57 cases. java rejects 4 valid ones, listed under
-`known`; no compiler accepts a program that must be rejected. The 6 rs cases
-without a graph are rejected inside a loop body: the export stops at the error,
-and a graph that stops there cannot say whether the loop repeats.
+java rejects 4 valid programs, listed under `known`; no compiler accepts a
+program that must be rejected. In 6 rs cases without a graph the program is
+rejected inside a loop body: the export stops at the error, and a graph that
+stops there cannot say whether the loop repeats.
+
+The 8 cases named `*-suspend-*` wait with `await` while a value is owned or lent.
+llvm refuses every `susp` declaration, so it cannot be asked. rs and java give
+the right verdicts, but neither exports a graph for a function that waits.
 
 Random programs, seed 1, 1,000 each:
 

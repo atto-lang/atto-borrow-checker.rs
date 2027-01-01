@@ -93,7 +93,7 @@ fn outcomes(programs: &Programs, records: &[BackendRecord]) -> BTreeMap<String, 
 #[test]
 fn the_corpus_is_balanced_and_names_real_compilers() {
     let programs = corpus();
-    assert!(programs.cases.len() >= 57, "corpus shrank");
+    assert!(programs.cases.len() >= 65, "corpus shrank");
     let rejects = programs
         .cases
         .iter()
@@ -120,7 +120,8 @@ fn the_corpus_is_balanced_and_names_real_compilers() {
             .count()
     };
     assert_eq!(gaps("java"), 0);
-    assert_eq!(gaps("llvm"), 0);
+    // The C++ compiler refuses every `susp` declaration, so it cannot be asked.
+    assert_eq!(gaps("llvm"), 8);
     assert_eq!(gaps("rs"), 0);
 }
 

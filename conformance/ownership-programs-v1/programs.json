@@ -29,7 +29,8 @@
         "two": "fnc two(mut C a, mut C b): int { a.x = b.y; return a.x; }",
         "eat": "fnc eat(rebind C c): int { return c.x; }",
         "make": "fnc make(rebind C c): C { return c; }",
-        "eat_and_look": "fnc eat_and_look(rebind C a, C b): int { return a.x + b.y; }"
+        "eat_and_look": "fnc eat_and_look(rebind C a, C b): int { return a.x + b.y; }",
+        "pause": null
       }
     },
     "llvm": {
@@ -50,7 +51,8 @@
         "two": "fnc two(borrow mut C a, borrow mut C b): int { a.x = b.y; return a.x; }",
         "eat": "fnc eat(rebind C c): int { return c.x; }",
         "make": "fnc make(rebind C c): C { return c; }",
-        "eat_and_look": "fnc eat_and_look(rebind C a, borrow C b): int { return a.x + b.y; }"
+        "eat_and_look": "fnc eat_and_look(rebind C a, borrow C b): int { return a.x + b.y; }",
+        "pause": null
       },
       "random_skip": {
         "match": "the C++ compiler has no match statement",
@@ -76,7 +78,8 @@
         "two": "fnc two(mut C a, mut C b): int { a.x = b.y; return a.x; }",
         "eat": "fnc eat(rebind C c): int { return c.x; }",
         "make": "fnc make(rebind C c): C { return c; }",
-        "eat_and_look": "fnc eat_and_look(rebind C a, rebind C b): int { return a.x + b.y; }"
+        "eat_and_look": "fnc eat_and_look(rebind C a, rebind C b): int { return a.x + b.y; }",
+        "pause": "susp fnc pause(): int { await sleeper(1ms); return 1; }"
       }
     },
     "java": {
@@ -97,7 +100,8 @@
         "two": "fnc two(mut C a, mut C b): int { a.x = b.y; return a.x; }",
         "eat": "fnc eat(take! C c): int { return c.x; }",
         "make": "fnc make(take! C c): C { return c; }",
-        "eat_and_look": "fnc eat_and_look(take! C a, C b): int { return a.x + b.y; }"
+        "eat_and_look": "fnc eat_and_look(take! C a, C b): int { return a.x + b.y; }",
+        "pause": "susp fnc pause(): int { await sleep(1); return 1; }"
       },
       "known": {
         "ok-loan-ends-per-branch": "a named loan lasts until the end of its scope, not until its last use",
@@ -777,6 +781,102 @@
         "let int k = 0;",
         "while k < 3 { w.x = 4; k = k + 1 + c.x; }",
         "return k;"
+      ]
+    },
+    {
+      "id": "ok-suspend-owned",
+      "title": "An owned value is used on both sides of a suspension",
+      "expected": "accept",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = await pause();",
+        "c.x = k;",
+        "return c.x;"
+      ]
+    },
+    {
+      "id": "ok-suspend-after-call-loan",
+      "title": "A loan for a call ends before the suspension",
+      "expected": "accept",
+      "main": [
+        "let mut C c = new C();",
+        "let int j = bump(<<lend_mut c>>);",
+        "let int k = await pause();",
+        "return j + k + c.x;"
+      ]
+    },
+    {
+      "id": "ok-suspend-before-loan",
+      "title": "A loan starts after the suspension",
+      "expected": "accept",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = await pause();",
+        "<<loan_mut w c>>",
+        "w.x = 4;",
+        "return k;"
+      ]
+    },
+    {
+      "id": "ok-suspend-in-loop",
+      "title": "Each round suspends and then lends the value for a call",
+      "expected": "accept",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "while k < 3 { k = k + await pause(); let int j = bump(<<lend_mut c>>); }",
+        "return k;"
+      ]
+    },
+    {
+      "id": "reject-suspend-under-read-loan",
+      "title": "A read loan is used after a suspension",
+      "expected": "reject",
+      "diagnostic": "E_SUSPEND_WITH_LIVE_LOAN",
+      "main": [
+        "let mut C c = new C();",
+        "<<loan r c>>",
+        "let int k = await pause();",
+        "return r.x + k;"
+      ]
+    },
+    {
+      "id": "reject-suspend-under-write-loan",
+      "title": "A write loan is used after a suspension",
+      "expected": "reject",
+      "diagnostic": "E_SUSPEND_WITH_LIVE_LOAN",
+      "main": [
+        "let mut C c = new C();",
+        "<<loan_mut w c>>",
+        "let int k = await pause();",
+        "w.x = 4;",
+        "return k;"
+      ]
+    },
+    {
+      "id": "reject-suspend-under-loan-in-branch",
+      "title": "Only one branch suspends while the value is lent",
+      "expected": "reject",
+      "diagnostic": "E_SUSPEND_WITH_LIVE_LOAN",
+      "main": [
+        "let mut C c = new C();",
+        "<<loan r c>>",
+        "let int k = 0;",
+        "if c.y > 1 then k = await pause(); fi",
+        "return r.x + k;"
+      ]
+    },
+    {
+      "id": "reject-suspend-under-loan-in-loop",
+      "title": "A loop suspends while the value is lent",
+      "expected": "reject",
+      "diagnostic": "E_SUSPEND_WITH_LIVE_LOAN",
+      "main": [
+        "let mut C c = new C();",
+        "<<loan r c>>",
+        "let int k = 0;",
+        "while k < 3 { k = k + await pause(); }",
+        "return r.x + k;"
       ]
     }
   ]

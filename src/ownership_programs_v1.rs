@@ -294,7 +294,13 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
         let missing: Vec<String> = missing.into_iter().collect();
         return Ok(Rendered::Gap(missing.join(", ")));
     }
-    out.push_str("pub fnc main(): int {\n");
+    // A program that waits needs a caller that may wait.
+    let main = if source.contains("await ") {
+        "pub susp fnc main(): int {\n"
+    } else {
+        "pub fnc main(): int {\n"
+    };
+    out.push_str(main);
     out.push_str(&body);
     out.push_str("}\n");
     return Ok(Rendered::Source(out));
