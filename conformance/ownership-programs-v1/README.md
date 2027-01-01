@@ -43,7 +43,7 @@ every machine, and the workflow uses seed 1. The results are in `out-rs/random`.
 The programs mix moves, loans, function and method calls, branches, `match`, loops,
 `break`, `continue`, early returns and new values for old variables. They also use
 `let a <- b` and `set a <- b`, which borrow, `set a <- take! b`, and `try` with
-`catch` and `throw`. About half of them must be rejected.
+`catch`, `finally` and `throw`. About half of them must be rejected.
 The expected verdict comes from a small flow analysis in
 `src/random_ownership_v1.rs`. It shares no code with the checker or a compiler.
 Programs without one clear verdict are thrown away: those that deserve both a
@@ -97,9 +97,9 @@ Random programs, seed 1, 1,000 each:
 
 | Compiler | Right | Of those, confirmed by a graph | Left out |
 | --- | --- | --- | --- |
-| java | 1,000 | 113 | arrows, named loans |
+| java | 1,000 | 154 | arrows, named loans |
 | llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables |
-| rs | 1,000 | 277 | nothing |
+| rs | 1,000 | 276 | nothing |
 
 The llvm row needs atto-source.llvm 859b14bfd5 or newer, the java row
 atto-source.java 3ec6a68d24 or newer, and the rs row atto-source.rs with pull request #2542 or newer. Older versions reject some valid programs.
