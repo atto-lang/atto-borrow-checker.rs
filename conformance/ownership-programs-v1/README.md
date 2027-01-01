@@ -42,8 +42,8 @@ every machine, and the workflow uses seed 1. The results are in `out-rs/random`.
 
 The programs mix moves, loans, function and method calls, branches, `match`, loops,
 `break`, `continue`, early returns and new values for old variables. They also use
-`let a <- b` and `set a <- b`, which borrow, and `set a <- take! b`. About half of
-them must be rejected.
+`let a <- b` and `set a <- b`, which borrow, `set a <- take! b`, and `try` with
+`catch`, `finally` and `throw`. About half of them must be rejected.
 The expected verdict comes from a small flow analysis in
 `src/random_ownership_v1.rs`. It shares no code with the checker or a compiler.
 Programs without one clear verdict are thrown away: those that deserve both a
@@ -52,11 +52,13 @@ are programs with a loop that always ends with `break` in its first run. LLVM an
 rs assume that a loop can repeat, and may reject a safe one. An arrow loan ends when
 its variable is set again or goes out of scope, and a compiler may end it at the last
 use; a program is kept only if both readings give the same verdict. Programs that
-write, move or lend a variable that may be borrowing are thrown away too.
+write, move or lend a variable that may be borrowing are thrown away too. In the same
+way, a compiler may assume that any statement in a `try` can throw, and that an error
+can pass a `catch`.
 
 A dialect lists parts that its compiler does not support yet under
 `random_skip`, each with a reason: `arrow`, `loan`, `jump` (`break` and `continue`),
-`match` or `replace` (a new value for a variable).
+`match`, `replace` (a new value for a variable) or `try`.
 
 To look at a failing program, open `out-rs/random/programs/<case>.atto`. If the
 compiler is wrong, add a short version of it to `programs.json`.
@@ -95,12 +97,12 @@ Random programs, seed 1, 1,000 each:
 
 | Compiler | Right | Of those, confirmed by a graph | Left out |
 | --- | --- | --- | --- |
-| java | 1,000 | 174 | arrows, named loans |
-| llvm | 1,000 | 1,000 | arrows, `match`, new values for variables |
-| rs | 1,000 | 312 | nothing |
+| java | 1,000 | 136 | arrows, named loans |
+| llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables |
+| rs | 1,000 | 275 | nothing |
 
-The llvm row needs atto-source.llvm 859b14bfd5 or newer, the java row
-atto-source.java 3ec6a68d24 or newer, and the rs row atto-source.rs aa07efd49 or newer. Older versions reject some valid programs.
+The rows need atto-source.llvm 624fda64a3, atto-source.java 3ec6a68d24 and
+atto-source.rs f169ce770d, or newer. Older versions reject some valid programs.
 
 These numbers cover these programs only and are not proof of a complete checker.
 

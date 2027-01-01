@@ -318,6 +318,9 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
         // What `random_skip` lists for the dialect, and nothing else, is absent.
         assert!(uses("break;") && uses("continue;"));
         assert_eq!(uses("set c"), dialect == "rs");
+        for text in ["throw ", "try {", "} finally {"] {
+            assert_eq!(uses(text), dialect != "llvm", "{text}");
+        }
         assert_eq!(uses("<<loan ") && uses("<<loan_mut "), dialect != "java");
         assert_eq!(uses("c0 = new C();"), dialect != "llvm");
         assert_eq!(uses("match k over"), dialect != "llvm");
