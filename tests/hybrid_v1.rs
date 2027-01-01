@@ -8,7 +8,7 @@ use atto_borrow_checker::conformance_v1::{
 use atto_borrow_checker::hybrid_v1::{self, is_cfg_model_limit, Engine};
 use atto_borrow_checker::mir_v1::Producer;
 use atto_borrow_checker::wire_v1::{encode_mir, mir_from_program, parse_json, write_json};
-use atto_borrow_checker::{Block, Op, Program, Traits};
+use atto_borrow_checker::{Block, BorrowKind, Op, Program, Traits};
 
 const HYBRID: &str = include_str!("../conformance/graph-cases-hybrid-v1.json");
 const V0_CORPUS: &str = include_str!("../conformance/graph-cases-v1.json");
@@ -431,4 +431,59 @@ fn v0_only_ops_fail_closed_in_divergent_joins_too() {
             "V0-only op {op:?} in a divergent join must not be guessed"
         );
     }
+}
+
+fn hybrid(operations: Vec<Op>) -> Result<(), &'static str> {
+    let program = Program {
+        entry: 0,
+        blocks: vec![block(0, operations, vec![])],
+    };
+    return hybrid_v1::check(&program)
+        .expect("lowerable")
+        .map_err(|error| error.code);
+}
+
+#[test]
+fn an_owner_is_filled_again_only_after_its_value_is_gone() {
+    let drop = Op::DropIfOwned { owner: 1 };
+    let take = Op::Move { from: 1, into: 2 };
+    let read = Op::Read { owner: 1 };
+    for gone in [drop.clone(), take.clone()] {
+        let refilled = vec![init(1), gone, init(1), read.clone(), Op::Return];
+        assert_eq!(hybrid(refilled), Ok(()));
+    }
+    // Nothing released the old value.
+    let twice = vec![init(1), init(1), Op::Return];
+    assert_eq!(hybrid(twice), Err("E_OWNER_DEF_REUSED"));
+    // The new value is moved like the first one.
+    let moved = vec![init(1), drop.clone(), init(1), take, read, Op::Return];
+    assert_eq!(hybrid(moved), Err("E_USE_AFTER_MOVE_OR_DROP"));
+    // A loan still needs the old value.
+    let borrow = |loan| Op::Borrow {
+        owner: 1,
+        loan,
+        kind: BorrowKind::Shared,
+    };
+    let lent = vec![
+        init(1),
+        borrow(7),
+        drop.clone(),
+        init(1),
+        Op::EndBorrow { loan: 7 },
+        Op::Return,
+    ];
+    assert_eq!(hybrid(lent), Err("E_BORROW_CONFLICT"));
+    // A loan has one definition, also when an owner has two.
+    let end = Op::EndBorrow { loan: 7 };
+    let loans = vec![
+        init(1),
+        borrow(7),
+        end.clone(),
+        drop,
+        init(1),
+        borrow(7),
+        end,
+        Op::Return,
+    ];
+    assert_eq!(hybrid(loans), Err("E_LOAN_DEF_REUSED"));
 }
