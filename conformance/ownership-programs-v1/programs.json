@@ -54,7 +54,8 @@
       },
       "random_skip": {
         "match": "the C++ compiler has no match statement",
-        "replace": "a class variable cannot be given a new value"
+        "replace": "a class variable cannot be given a new value",
+        "arrow": "`a <- b` does not borrow an object yet"
       }
     },
     "rs": {
@@ -102,12 +103,11 @@
         "ok-loan-ends-per-branch": "a named loan lasts until the end of its scope, not until its last use",
         "ok-loan-inside-iteration": "a named loan lasts until the end of its scope, not until its last use",
         "ok-write-loans-in-turn": "a named loan lasts until the end of its scope, not until its last use",
-        "ok-move-after-loan-in-branch": "a named loan lasts until the end of its scope, not until its last use",
-        "ok-break-after-inner-move": "a branch that ends in break is still joined with the code after the if"
+        "ok-move-after-loan-in-branch": "a named loan lasts until the end of its scope, not until its last use"
       },
       "random_skip": {
         "loan": "a named loan lasts until the end of its scope, not until its last use",
-        "jump": "a branch that ends in break is still joined with the code after the if"
+        "arrow": "`a <- b` does not borrow an object yet"
       }
     }
   },

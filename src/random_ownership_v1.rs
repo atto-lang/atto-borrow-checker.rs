@@ -11,10 +11,16 @@
 //! A loop that always ends in its first run is thrown away too when a `break` is
 //! one of its exits: a compiler may assume that a loop can repeat.
 //!
-//! Two kinds of program are thrown away, because no single verdict is right:
+//! Three kinds of program are thrown away, because no single verdict is right:
 //! - both a use after move and a borrow conflict, as compilers may report either;
 //! - a loop body that moves an outer owner and is safe only because it then
-//!   leaves the loop or replaces the owner. atto-spec has not settled that.
+//!   leaves the loop or replaces the owner. atto-spec has not settled that;
+//! - a variable that borrows on some path (`a <- b`) and is then written, moved
+//!   or lent. It is an error or unsupported, but the code is not settled.
+//!
+//! An arrow loan ends when its variable is set again or goes out of scope, and a
+//! compiler may end it at the last use. A program is kept only if both readings
+//! give the same verdict.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,6 +28,8 @@ use crate::wire_v1::{Json, WireError};
 
 pub const MOVED: &str = "E_USE_AFTER_MOVE_OR_DROP";
 pub const CONFLICT: &str = "E_BORROW_CONFLICT";
+/// Something that a borrowing variable may not do; see the module text.
+const UNSETTLED: &str = "unsettled";
 pub const MAX_CASES: usize = 10_000;
 
 /// Parts of the language that a dialect may leave out, with the reason, under
@@ -36,15 +44,18 @@ pub struct Skip {
     pub replace: bool,
     /// `match` statements.
     pub match_: bool,
+    /// `let a <- b` and `set a <- b`, which borrow, and `set a <- take! b`.
+    pub arrow: bool,
 }
 
 impl Skip {
-    pub const NAMES: [&'static str; 4] = ["jump", "loan", "match", "replace"];
+    pub const NAMES: [&'static str; 5] = ["arrow", "jump", "loan", "match", "replace"];
 
     pub fn of<'a>(names: impl Iterator<Item = &'a str>) -> Result<Skip, String> {
         let mut skip = Skip::default();
         for name in names {
             match name {
+                "arrow" => skip.arrow = true,
                 "loan" => skip.loan = true,
                 "jump" => skip.jump = true,
                 "match" => skip.match_ = true,
@@ -98,6 +109,21 @@ enum Stmt {
         name: Var,
         of: Var,
         write: bool,
+    },
+    /// `let a <- b`: a variable that borrows until it is set again.
+    Bind {
+        name: Var,
+        of: Var,
+    },
+    /// `set a <- b`: the variable drops what it has and borrows.
+    Lean {
+        name: Var,
+        of: Var,
+    },
+    /// `set a <- take! b`: the variable drops what it has and owns the value.
+    Hand {
+        into: Var,
+        from: Var,
     },
     Read(Var),
     /// `v.x = v.x + 2`
@@ -154,6 +180,26 @@ impl Writer {
         return Some(found[self.random.below(found.len())]);
     }
 
+    fn arrow(&mut self, scope: &mut Vec<Var>, owner: Var) -> Stmt {
+        let other = self
+            .pick(scope, |kind| kind == Kind::Owner)
+            .unwrap_or(owner);
+        // The older variable lends, so it lives at least as long as the loan.
+        let (of, name) = (owner.min(other), owner.max(other));
+        if of == name || self.random.below(3) == 0 {
+            let name = self.declare(Kind::Owner);
+            scope.push(name);
+            return Stmt::Bind { name, of: owner };
+        }
+        if self.random.below(3) == 0 {
+            return Stmt::Hand {
+                into: owner,
+                from: other,
+            };
+        }
+        return Stmt::Lean { name, of };
+    }
+
     /// Statements of one block. A block ends after a statement that leaves it,
     /// so there is no code that can never run.
     fn block(&mut self, outer: &[Var], depth: usize, length: usize, in_loop: bool) -> Vec<Stmt> {
@@ -171,6 +217,11 @@ impl Writer {
             let writable = self
                 .pick(&scope, |kind| kind != Kind::ReadLoan)
                 .unwrap_or(owner);
+            if !self.skip.arrow && self.random.below(5) == 0 {
+                let statement = self.arrow(&mut scope, owner);
+                out.push(statement);
+                continue;
+            }
             match roll {
                 0..=7 => {
                     let var = self.declare(Kind::Owner);
@@ -287,6 +338,8 @@ fn leaves(block: &[Stmt]) -> bool {
 struct Node<'a> {
     statement: Option<&'a Stmt>,
     next: Vec<usize>,
+    /// Variables that are out of scope from here on.
+    ended: Vec<Var>,
 }
 
 #[derive(Default)]
@@ -300,6 +353,7 @@ impl<'a> Graph<'a> {
         self.nodes.push(Node {
             statement,
             next: Vec::new(),
+            ended: Vec::new(),
         });
         for previous in from {
             self.nodes[*previous].next.push(index);
@@ -322,7 +376,11 @@ impl<'a> Graph<'a> {
         if ends.is_empty() {
             return None;
         }
-        return Some(self.add(None, &ends));
+        let join = self.add(None, &ends);
+        for arm in arms {
+            declared(arm, &mut self.nodes[join].ended);
+        }
+        return Some(join);
     }
 
     /// Add a block after `from`. Returns the node after which execution goes
@@ -344,6 +402,8 @@ impl<'a> Graph<'a> {
                 Stmt::While(_, body) => {
                     let test = self.add(None, &[at]);
                     let exit = self.add(None, &[test]);
+                    declared(body, &mut self.nodes[test].ended);
+                    declared(body, &mut self.nodes[exit].ended);
                     if let Some(end) = self.block(body, test, Some((test, exit))) {
                         self.nodes[end].next.push(test);
                     }
@@ -369,10 +429,30 @@ impl<'a> Graph<'a> {
     }
 }
 
+/// The variables that a block declares, in its inner blocks too.
+fn declared(block: &[Stmt], out: &mut Vec<Var>) {
+    for statement in block {
+        match statement {
+            Stmt::New(var)
+            | Stmt::Move { into: var, .. }
+            | Stmt::Bind { name: var, .. }
+            | Stmt::Loan { name: var, .. } => out.push(*var),
+            Stmt::If(_, yes, no) => {
+                declared(yes, out);
+                declared(no, out);
+            }
+            Stmt::Match(arms) => arms.iter().for_each(|arm| declared(arm, out)),
+            Stmt::While(_, body) => declared(body, out),
+            _ => {}
+        }
+    }
+}
+
 fn used(statement: &Stmt) -> Vec<Var> {
     return match statement {
         Stmt::Move { from, .. } => vec![*from],
-        Stmt::Loan { of, .. } => vec![*of],
+        Stmt::Loan { of, .. } | Stmt::Bind { of, .. } | Stmt::Lean { of, .. } => vec![*of],
+        Stmt::Hand { from, .. } => vec![*from],
         Stmt::Read(var) | Stmt::Write(var) | Stmt::Return(var) | Stmt::Method { on: var, .. } => {
             vec![*var]
         }
@@ -393,7 +473,11 @@ fn needed(graph: &Graph) -> Vec<BTreeSet<Var>> {
             }
             if let Some(statement) = node.statement {
                 if let Stmt::New(var)
+                | Stmt::Replace(var)
                 | Stmt::Move { into: var, .. }
+                | Stmt::Hand { into: var, .. }
+                | Stmt::Bind { name: var, .. }
+                | Stmt::Lean { name: var, .. }
                 | Stmt::Loan { name: var, .. } = statement
                 {
                     now.remove(var);
@@ -411,8 +495,35 @@ fn needed(graph: &Graph) -> Vec<BTreeSet<Var>> {
     }
 }
 
-/// Every diagnostic that some path through the program deserves.
-fn diagnostics(body: &[Stmt]) -> BTreeSet<&'static str> {
+/// What some path to a node may have done.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Past {
+    /// Owners that were given away.
+    gone: BTreeSet<Var>,
+    /// Variables that borrow through an arrow, each with its lender.
+    leans: BTreeSet<(Var, Var)>,
+}
+
+impl Past {
+    /// The variable gets a value of its own, or a new lender.
+    fn set(&mut self, var: Var, lender: Option<Var>) {
+        self.gone.remove(&var);
+        self.leans.retain(|(name, _)| *name != var);
+        self.leans.extend(lender.map(|lender| (var, lender)));
+    }
+
+    /// Returns whether this added anything.
+    fn join(&mut self, other: &Past) -> bool {
+        let before = (self.gone.len(), self.leans.len());
+        self.gone.extend(&other.gone);
+        self.leans.extend(&other.leans);
+        return before != (self.gone.len(), self.leans.len());
+    }
+}
+
+/// Every diagnostic that some path through the program deserves. With `early`,
+/// an arrow loan ends at its last use.
+fn diagnostics(body: &[Stmt], early: bool) -> BTreeSet<&'static str> {
     let mut graph = Graph::default();
     let start = graph.add(None, &[]);
     graph.block(body, start, None);
@@ -423,32 +534,36 @@ fn diagnostics(body: &[Stmt]) -> BTreeSet<&'static str> {
             loans.insert(*name, (*of, *write));
         }
     }
-    // Owners that were given away on some path to each node.
-    let mut moved: Vec<Option<BTreeSet<Var>>> = vec![None; graph.nodes.len()];
-    moved[start] = Some(BTreeSet::new());
+    let mut past: Vec<Option<Past>> = vec![None; graph.nodes.len()];
+    past[start] = Some(Past::default());
     let mut work = vec![start];
     let mut found = BTreeSet::new();
     while let Some(index) = work.pop() {
-        let mut gone = moved[index].clone().unwrap_or_default();
+        let mut now = past[index].clone().unwrap_or_default();
+        let ended = &graph.nodes[index].ended;
+        now.leans.retain(|(name, _)| !ended.contains(name));
         if let Some(statement) = graph.nodes[index].statement {
             // A loan is open while some path still uses it.
-            let open: Vec<(Var, bool)> = needed[index]
+            let named = needed[index]
                 .iter()
-                .filter_map(|var| loans.get(var).copied())
-                .collect();
-            step(statement, &open, &mut gone, &mut found);
+                .filter_map(|var| loans.get(var).copied());
+            let leaning = now
+                .leans
+                .iter()
+                .filter(|(name, _)| !early || needed[index].contains(name))
+                .map(|(_, lender)| (*lender, false));
+            let open: Vec<(Var, bool)> = named.chain(leaning).collect();
+            step(statement, &open, &mut now, &mut found);
         }
         for next in &graph.nodes[index].next {
-            match &mut moved[*next] {
+            match &mut past[*next] {
                 Some(known) => {
-                    let before = known.len();
-                    known.extend(&gone);
-                    if known.len() != before {
+                    if known.join(&now) {
                         work.push(*next);
                     }
                 }
                 unseen => {
-                    *unseen = Some(gone.clone());
+                    *unseen = Some(now.clone());
                     work.push(*next);
                 }
             }
@@ -460,7 +575,7 @@ fn diagnostics(body: &[Stmt]) -> BTreeSet<&'static str> {
 fn step(
     statement: &Stmt,
     open: &[(Var, bool)],
-    gone: &mut BTreeSet<Var>,
+    past: &mut Past,
     found: &mut BTreeSet<&'static str>,
 ) {
     let mut access = |var: Var, write: bool, open: &[(Var, bool)], gone: &BTreeSet<Var>| {
@@ -471,31 +586,58 @@ fn step(
             found.insert(CONFLICT);
         }
     };
+    let before = past.leans.clone();
+    // The old value may be gone already, but it may not be on loan.
+    let none = BTreeSet::new();
+    let mut owned = Vec::new();
     match statement {
-        Stmt::New(var) => {
-            gone.remove(var);
-        }
+        Stmt::New(var) => past.set(*var, None),
         Stmt::Move { into, from, .. } => {
-            access(*from, true, open, gone);
-            gone.insert(*from);
-            gone.remove(into);
+            owned.push(*from);
+            access(*from, true, open, &past.gone);
+            past.gone.insert(*from);
+            past.set(*into, None);
         }
-        Stmt::Loan { of, write, .. } => access(*of, *write, open, gone),
-        Stmt::Read(var) | Stmt::Return(var) => access(*var, false, open, gone),
-        Stmt::Write(var) => access(*var, true, open, gone),
-        Stmt::Method { on, write } => access(*on, *write, open, gone),
+        Stmt::Hand { into, from } => {
+            owned.push(*from);
+            access(*from, true, open, &past.gone);
+            access(*into, true, open, &none);
+            past.gone.insert(*from);
+            past.set(*into, None);
+        }
+        Stmt::Loan { of, write, .. } => {
+            owned.push(*of);
+            access(*of, *write, open, &past.gone);
+        }
+        Stmt::Bind { name, of } | Stmt::Lean { name, of } => {
+            owned.push(*of);
+            access(*of, false, open, &past.gone);
+            access(*name, true, open, &none);
+            past.set(*name, Some(*of));
+        }
+        Stmt::Read(var) | Stmt::Return(var) => access(*var, false, open, &past.gone),
+        Stmt::Write(var) => {
+            owned.push(*var);
+            access(*var, true, open, &past.gone);
+        }
+        Stmt::Method { on, write } => {
+            if *write {
+                owned.push(*on);
+            }
+            access(*on, *write, open, &past.gone);
+        }
         Stmt::Replace(var) => {
-            // The old value may be gone already, but it may not be on loan.
-            access(*var, true, open, &BTreeSet::new());
-            gone.remove(var);
+            access(*var, true, open, &none);
+            past.set(*var, None);
         }
         Stmt::Call(helper, arguments) => {
             let mut open = open.to_vec();
             for (pass, var) in HELPERS[*helper].1.iter().zip(arguments) {
-                access(*var, *pass != Pass::Lend, &open, gone);
+                owned.push(*var);
+                access(*var, *pass != Pass::Lend, &open, &past.gone);
                 match pass {
                     Pass::Take => {
-                        gone.insert(*var);
+                        past.gone.insert(*var);
                     }
                     Pass::Lend => open.push((*var, false)),
                     Pass::LendMut => open.push((*var, true)),
@@ -503,6 +645,9 @@ fn step(
             }
         }
         Stmt::If(..) | Stmt::Match(..) | Stmt::While(..) | Stmt::Break | Stmt::Continue => {}
+    }
+    if before.iter().any(|(name, _)| owned.contains(name)) {
+        found.insert(UNSETTLED);
     }
 }
 
@@ -515,7 +660,9 @@ fn moves_outer_owner(block: &[Stmt], first_inner: Option<Var>) -> bool {
         Stmt::Match(arms) => arms.iter().any(|arm| moves_outer_owner(arm, first_inner)),
         // Variables are numbered in order, so those after the counter are inner.
         Stmt::While(counter, body) => moves_outer_owner(body, Some(*counter)),
-        Stmt::Move { from, .. } => first_inner.is_some_and(|first| *from < first),
+        Stmt::Move { from, .. } | Stmt::Hand { from, .. } => {
+            first_inner.is_some_and(|first| *from < first)
+        }
         Stmt::Call(helper, arguments) => HELPERS[*helper]
             .1
             .iter()
@@ -555,8 +702,11 @@ fn verdict(body: &[Stmt]) -> Option<Option<&'static str>> {
     if breaks_at_once(body) {
         return None;
     }
-    let found = diagnostics(body);
-    if found.len() > 1 {
+    let found = diagnostics(body, true);
+    if found != diagnostics(body, false) {
+        return None;
+    }
+    if found.len() > 1 || found.contains(UNSETTLED) {
         return None;
     }
     let code = found.first().copied();
@@ -594,6 +744,9 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
                 let operation = if *write { "loan_mut" } else { "loan" };
                 format!("<<{operation} {} {}>>", name(loan), name(of))
             }
+            Stmt::Bind { name: to, of } => format!("let C {} <- {};", name(to), name(of)),
+            Stmt::Lean { name: to, of } => format!("set {} <- {};", name(to), name(of)),
+            Stmt::Hand { into, from } => format!("set {} <- <<take {}>>;", name(into), name(from)),
             Stmt::Read(var) => format!("k = k + {}.x;", name(var)),
             Stmt::Write(var) => format!("{0}.x = {0}.x + 2;", name(var)),
             Stmt::Method { on, write } => {
@@ -644,9 +797,9 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
                 "end".to_string()
             }
             Stmt::While(counter, body) => {
-                out.push(format!("{pad}let int i{counter} = 0;"));
-                out.push(format!("{pad}while i{counter} < 2 {{"));
-                out.push(format!("{pad}  i{counter} = i{counter} + 1;"));
+                out.push(format!("{pad}let int n{counter} = 0;"));
+                out.push(format!("{pad}while n{counter} < 2 {{"));
+                out.push(format!("{pad}  n{counter} = n{counter} + 1;"));
                 write_block(body, kinds, indent + 1, out);
                 "}".to_string()
             }
@@ -892,6 +1045,66 @@ mod tests {
             Stmt::Read(1),
         ];
         assert_eq!(verdict(&both_errors), None);
+    }
+
+    #[test]
+    fn an_arrow_lends_until_its_variable_is_set_again() {
+        let (bind, lean) = (Stmt::Bind { name: 1, of: 0 }, Stmt::Lean { name: 1, of: 0 });
+        let after = |middle: Vec<Stmt>| {
+            let mut body = vec![Stmt::New(0), bind.clone()];
+            body.extend(middle);
+            body.push(Stmt::Read(1));
+            return verdict(&body);
+        };
+        assert_eq!(after(vec![Stmt::Read(0)]), Some(None));
+        assert_eq!(after(vec![Stmt::Write(0)]), Some(Some(CONFLICT)));
+        assert_eq!(after(vec![Stmt::Replace(1), Stmt::Write(0)]), Some(None));
+        assert_eq!(after(vec![Stmt::Write(1)]), None, "a borrower is read-only");
+        let owner = vec![Stmt::New(0), Stmt::New(1), lean.clone()];
+        let program = |rest: Vec<Stmt>| verdict(&[owner.clone(), rest].concat());
+        assert_eq!(
+            program(vec![Stmt::Write(0), Stmt::Read(1)]),
+            Some(Some(CONFLICT))
+        );
+        // Valid only if the loan ends at its last use.
+        assert_eq!(program(vec![Stmt::Read(1), Stmt::Write(0)]), None);
+        let inner = Stmt::If(
+            1,
+            vec![Stmt::Bind { name: 2, of: 0 }, Stmt::Read(2)],
+            vec![],
+        );
+        assert_eq!(
+            program(vec![Stmt::Replace(1), inner, Stmt::Write(0)]),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn an_arrow_on_one_path_or_in_an_earlier_run_still_lends() {
+        let lean = Stmt::Lean { name: 1, of: 0 };
+        let start = vec![Stmt::New(0), Stmt::New(1)];
+        let program = |rest: Vec<Stmt>| verdict(&[start.clone(), rest].concat());
+        let one_arm = Stmt::If(1, vec![lean.clone()], vec![]);
+        let write_then_read = vec![one_arm.clone(), Stmt::Write(0), Stmt::Read(1)];
+        assert_eq!(program(write_then_read), Some(Some(CONFLICT)));
+        assert_eq!(program(vec![one_arm, Stmt::Write(1)]), None);
+        let next_run = Stmt::While(2, vec![Stmt::Read(1), Stmt::Write(0), lean.clone()]);
+        assert_eq!(
+            program(vec![next_run]),
+            None,
+            "only if the loan ends at the read"
+        );
+        let held = Stmt::While(2, vec![Stmt::Write(0), Stmt::Read(1), lean]);
+        assert_eq!(program(vec![held]), Some(Some(CONFLICT)));
+    }
+
+    #[test]
+    fn a_hand_over_revives_one_variable_and_ends_the_other() {
+        let hand = Stmt::Hand { into: 1, from: 0 };
+        let start = vec![Stmt::New(0), Stmt::New(1), moved(2, 1), hand];
+        let program = |last: Stmt| verdict(&[start.clone(), vec![last]].concat());
+        assert_eq!(program(Stmt::Read(1)), Some(None));
+        assert_eq!(program(Stmt::Read(0)), Some(Some(MOVED)));
     }
 
     #[test]
