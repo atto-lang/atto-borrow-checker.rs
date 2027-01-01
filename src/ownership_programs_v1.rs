@@ -415,13 +415,15 @@ fn case_of(source_path: &str) -> &str {
     return file.strip_suffix(".atto").unwrap_or(file);
 }
 
-/// Compare one compiler's report with the expected verdicts.
+/// Compare the report of `backend` with the expected verdicts. The backend has
+/// the name of its dialect, unless it compiles the programs of another one.
 ///
 /// `Err` means the report is not evidence for this corpus: another compiler,
 /// an unknown or repeated record, or a graph of other source bytes.
 pub fn judge(
     programs: &Programs,
     dialect: &str,
+    backend: &str,
     records: &[BackendRecord],
     mode: EngineMode,
 ) -> Result<Vec<Finding>, WireError> {
@@ -433,8 +435,8 @@ pub fn judge(
     let mut commit: Option<&str> = None;
     for record in records {
         let id = case_of(&record.source_path);
-        if record.backend != dialect {
-            let message = format!("report of {:?}, expected {dialect:?}", record.backend);
+        if record.backend != backend {
+            let message = format!("report of {:?}, expected {backend:?}", record.backend);
             return Err(wire(id, message));
         }
         if *commit.get_or_insert(&record.compiler_git_sha) != record.compiler_git_sha {

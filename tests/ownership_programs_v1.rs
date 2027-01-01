@@ -83,7 +83,7 @@ fn record(id: &str, function: &str, code: Option<&str>, mir: Option<WireMir>) ->
 }
 
 fn outcomes(programs: &Programs, records: &[BackendRecord]) -> BTreeMap<String, Outcome> {
-    return judge(programs, "java", records, MODE)
+    return judge(programs, "java", "java", records, MODE)
         .unwrap()
         .into_iter()
         .map(|finding| (finding.case, finding.outcome))
@@ -240,7 +240,7 @@ fn a_known_failure_must_be_removed_once_it_is_fixed() {
     let outcome = |code: Option<&str>| {
         let mut record = record(id, "main", code, None);
         record.backend = "js".into();
-        let findings = judge(&programs, "js", &[record], MODE).unwrap();
+        let findings = judge(&programs, "js", "js", &[record], MODE).unwrap();
         return findings.iter().find(|f| f.case == id).unwrap().outcome;
     };
     assert_eq!(outcome(Some("E_MOVED")), Outcome::KnownFailure);
@@ -253,7 +253,7 @@ fn a_known_failure_must_be_removed_once_it_is_fixed() {
 fn a_report_that_is_not_about_this_corpus_is_refused() {
     let programs = corpus();
     let refused = |records: &[BackendRecord]| {
-        return judge(&programs, "java", records, MODE)
+        return judge(&programs, "java", "java", records, MODE)
             .err()
             .expect("must be refused")
             .message;
@@ -263,7 +263,10 @@ fn a_report_that_is_not_about_this_corpus_is_refused() {
     assert!(refused(&[record("ok-other", "main", None, None)]).contains("not a program"));
     let mut other = ok.clone();
     other.backend = "llvm".into();
-    assert!(refused(&[other]).contains("expected \"java\""));
+    assert!(refused(std::slice::from_ref(&other)).contains("expected \"java\""));
+    // Unless that compiler is the one that was asked, with this dialect.
+    assert!(judge(&programs, "java", "llvm", &[other], MODE).is_ok());
+    assert!(judge(&programs, "java", "llvm", std::slice::from_ref(&ok), MODE).is_err());
     let mut commit = record("ok-move-chain", "main", None, None);
     commit.compiler_git_sha = "b".repeat(40);
     assert!(refused(&[ok, commit]).contains("mixes"));

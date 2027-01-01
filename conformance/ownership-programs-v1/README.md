@@ -21,8 +21,9 @@ uses it is the body of a `receive`, and `main` is empty.
 
 `programs.json` holds the cases and the spellings. The `spec` dialect is the
 call syntax of atto-spec. It checks this repository's source rules. The `cranelift`
-dialect is for the frontend that compiles general actors; atto-source.llvm has a
-copy of it next to its C++ one.
+dialect is for the frontend that compiles general actors. atto-source.llvm has a
+copy of it next to its C++ one, so two compilers run there: `llvm` is the C++ one,
+and `llvm-actors` is the copy, which gets the `cranelift` programs.
 
 ## Run it
 
@@ -31,9 +32,10 @@ conformance/ownership-programs-v1/run.sh llvm ../atto-source.llvm out-llvm --req
 ```
 
 The script builds the compiler's report tool (or uses `TOOL=<path>`), writes the
-programs, and compares the verdicts. It takes `rs`, `llvm`, `java` or `cranelift`. Status 0 means
+programs, and compares the verdicts. It takes `rs`, `llvm`,
+`llvm-actors`, `java` or `cranelift`. Status 0 means
 as expected, 1 means a compiler disagrees, and 2 means the run did not happen.
-The workflow `shared-ownership-programs.yml` runs it for all four, and a compiler
+The workflow `shared-ownership-programs.yml` runs it for all five, and a compiler
 repository can call that workflow for its own commits.
 
 To run the steps by hand, use `atto-borrow-conform render-programs` and
@@ -97,6 +99,7 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 | llvm | 57 | 0 | 19 | 0 |
 | rs | 51 | 6 | 19 | 0 |
 | cranelift | 76 | 0 | 0 | 0 |
+| llvm-actors | 63 | 13 | 0 | 0 |
 
 The 19 gaps are the cases in which an actor is sent an object. java refuses to let an
 actor use a class from its own file, and the C++ compiler has no general actors. java rejects 4 valid cases, listed under
@@ -112,11 +115,13 @@ Random programs, seed 1, 1,000 each:
 | llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables, sends, mail |
 | rs | 1,000 | 275 | sends, mail |
 | cranelift | 1,000 | 625 | nothing |
+| llvm-actors | 1,000 | 380 | nothing |
 
-The rows need atto-source.llvm 624fda64a3, atto-source.java d5f9fa9f,
+The rows need atto-source.llvm daa364c893, atto-source.java d5f9fa9f,
 atto-source.rs with [#2584](https://github.com/atto-lang/atto-source.rs/pull/2584) and
 atto-source.cranelift with
-[#1365](https://github.com/atto-lang/atto-source.cranelift/pull/1365), or newer. Older versions reject some valid programs.
+[#1365](https://github.com/atto-lang/atto-source.cranelift/pull/1365), or newer. Older versions reject some valid programs. `llvm-actors` has
+fewer graphs until the next copy of the cranelift frontend.
 
 These numbers cover these programs only and are not proof of a complete checker.
 
