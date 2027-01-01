@@ -100,9 +100,9 @@
         "mixed": "fnc mixed(mut C a, C b): int { a.x = b.y; return a.x; }",
         "mixed_rev": "fnc mixed_rev(C a, mut C b): int { b.x = a.y; return b.x; }",
         "two": "fnc two(mut C a, mut C b): int { a.x = b.y; return a.x; }",
-        "eat": "fnc eat(take! C c): int { return c.x; }",
-        "make": "fnc make(take! C c): C { return c; }",
-        "eat_and_look": "fnc eat_and_look(take! C a, C b): int { return a.x + b.y; }"
+        "eat": "fnc eat(rebind C c): int { return c.x; }",
+        "make": "fnc make(rebind C c): C { return c; }",
+        "eat_and_look": "fnc eat_and_look(rebind C a, C b): int { return a.x + b.y; }"
       },
       "known": {
         "ok-loan-ends-per-branch": "a named loan lasts until the end of its scope, not until its last use",
