@@ -94,9 +94,8 @@ Random programs, seed 1, 1,000 each:
 | llvm | 1,000 | 1,000 | `match`, new values for variables |
 | rs | 1,000 | 271 | nothing |
 
-The llvm row needs atto-source.llvm#2800 and the rs row needs atto-source.rs#2520. Before
-those, the llvm compiler rejects every program with a method that changes its
-object, and rs rejects 6 valid programs and gives 7 others the wrong error.
+The llvm row needs atto-source.llvm 859b14bfd5 or newer, and the rs row needs
+atto-source.rs 425ead413 or newer. Older versions reject some valid programs.
 
 These numbers cover these programs only and are not proof of a complete checker.
 
