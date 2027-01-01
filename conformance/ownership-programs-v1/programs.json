@@ -57,7 +57,8 @@
       "random_skip": {
         "match": "the C++ compiler has no match statement",
         "replace": "a class variable cannot be given a new value",
-        "arrow": "`a <- b` does not borrow an object yet"
+        "arrow": "`a <- b` does not borrow an object yet",
+        "try": "the C++ compiler supports `try` only in a few fixed forms"
       }
     },
     "rs": {
