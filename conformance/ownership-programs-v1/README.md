@@ -78,15 +78,15 @@ compiler is wrong, add a short version of it to `programs.json`.
 A graph counts only if its source hash matches the program that this command
 renders. A report from another compiler, or one that mixes compiler commits, is refused.
 
-## Results on 31 December 2026
+## Results on 1 January 2027
 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
-| java | 33 | 19 | 0 | 5 |
+| java | 39 | 14 | 0 | 4 |
 | llvm | 57 | 0 | 0 | 0 |
 | rs | 51 | 6 | 0 | 0 |
 
-Every compiler can write all 57 cases. java rejects 5 valid ones, listed under
+Every compiler can write all 57 cases. java rejects 4 valid ones, listed under
 `known`; no compiler accepts a program that must be rejected. The 6 rs cases
 without a graph are rejected inside a loop body: the export stops at the error,
 and a graph that stops there cannot say whether the loop repeats.
@@ -95,12 +95,12 @@ Random programs, seed 1, 1,000 each:
 
 | Compiler | Right | Of those, confirmed by a graph | Left out |
 | --- | --- | --- | --- |
-| java | 1,000 | 100 | arrows, named loans, `break` and `continue` |
+| java | 1,000 | 174 | arrows, named loans |
 | llvm | 1,000 | 1,000 | arrows, `match`, new values for variables |
 | rs | 1,000 | 312 | nothing |
 
-The llvm row needs atto-source.llvm 859b14bfd5 or newer, and the rs row needs
-atto-source.rs aa07efd49 or newer. Older versions reject some valid programs.
+The llvm row needs atto-source.llvm 859b14bfd5 or newer, the java row
+atto-source.java 3ec6a68d24 or newer, and the rs row atto-source.rs aa07efd49 or newer. Older versions reject some valid programs.
 
 These numbers cover these programs only and are not proof of a complete checker.
 

@@ -797,9 +797,9 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
                 "end".to_string()
             }
             Stmt::While(counter, body) => {
-                out.push(format!("{pad}let int i{counter} = 0;"));
-                out.push(format!("{pad}while i{counter} < 2 {{"));
-                out.push(format!("{pad}  i{counter} = i{counter} + 1;"));
+                out.push(format!("{pad}let int n{counter} = 0;"));
+                out.push(format!("{pad}while n{counter} < 2 {{"));
+                out.push(format!("{pad}  n{counter} = n{counter} + 1;"));
                 write_block(body, kinds, indent + 1, out);
                 "}".to_string()
             }
