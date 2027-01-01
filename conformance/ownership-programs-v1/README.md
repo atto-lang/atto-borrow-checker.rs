@@ -5,16 +5,19 @@
 The body of `main` is written once, with placeholders for the operations that
 compilers still spell differently:
 
-| Placeholder | Meaning | llvm | rs | java |
-| --- | --- | --- | --- | --- |
-| `<<lend c>>` | Lend for reading during a call | `rt borrow c` | `c` | `borrow! c` |
-| `<<lend_mut c>>` | Lend for writing during a call | `rt mut borrow c` | `borrow! c` | `borrow! mut c` |
-| `<<take c>>` | Move | `rt take c` | `take! c` | `take! c` |
-| `<<loan v c>>` | Named read loan | `val v = borrow! c;` | `val v = borrow! c;` | `val v = borrow! c;` |
-| `<<loan_mut w c>>` | Named write loan | `val w = borrow! mut c;` | `val w = borrow! mut c;` | `val w = borrow! mut c;` |
+| Placeholder | Meaning | llvm | rs | java | cranelift |
+| --- | --- | --- | --- | --- | --- |
+| `<<lend c>>` | Lend for reading during a call | `rt borrow c` | `c` | `borrow! c` | `c` |
+| `<<lend_mut c>>` | Lend for writing during a call | `rt mut borrow c` | `borrow! c` | `borrow! mut c` | `borrow! mut c` |
+| `<<take c>>` | Move | `rt take c` | `take! c` | `take! c` | `take! c` |
+| `<<loan v c>>` | Named read loan | `val v = borrow! c;` | `val v = borrow! c;` | `val v = borrow! c;` | `val v = borrow! c;` |
+| `<<loan_mut w c>>` | Named write loan | `val w = borrow! mut c;` | `val w = borrow! mut c;` | `val w = borrow! mut c;` | `val w = borrow! mut c;` |
+| `<<bind a c>>` | Variable that borrows | none | `let C a <- c;` | `let C a <- c;` | `let mut C a <- c;` |
 
 `programs.json` holds the cases and the spellings. The `spec` dialect is the
-call syntax of atto-spec. It checks this repository's source rules.
+call syntax of atto-spec. It checks this repository's source rules. The `cranelift`
+dialect is for the frontend that compiles general actors; atto-source.llvm has a
+copy of it next to its C++ one.
 
 ## Run it
 
@@ -23,9 +26,9 @@ conformance/ownership-programs-v1/run.sh llvm ../atto-source.llvm out-llvm --req
 ```
 
 The script builds the compiler's report tool (or uses `TOOL=<path>`), writes the
-programs, and compares the verdicts. It takes `rs`, `llvm` or `java`. Status 0 means
+programs, and compares the verdicts. It takes `rs`, `llvm`, `java` or `cranelift`. Status 0 means
 as expected, 1 means a compiler disagrees, and 2 means the run did not happen.
-The workflow `shared-ownership-programs.yml` runs it for all three, and a compiler
+The workflow `shared-ownership-programs.yml` runs it for all four, and a compiler
 repository can call that workflow for its own commits.
 
 To run the steps by hand, use `atto-borrow-conform render-programs` and
@@ -87,11 +90,13 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 | java | 39 | 14 | 0 | 4 |
 | llvm | 57 | 0 | 0 | 0 |
 | rs | 51 | 6 | 0 | 0 |
+| cranelift | 19 | 38 | 0 | 0 |
 
 Every compiler can write all 57 cases. java rejects 4 valid ones, listed under
 `known`; no compiler accepts a program that must be rejected. The 6 rs cases
 without a graph are rejected inside a loop body: the export stops at the error,
-and a graph that stops there cannot say whether the loop repeats.
+and a graph that stops there cannot say whether the loop repeats. The cranelift
+report leaves out programs with `set`, loops and some other statements.
 
 Random programs, seed 1, 1,000 each:
 
@@ -100,9 +105,11 @@ Random programs, seed 1, 1,000 each:
 | java | 1,000 | 136 | arrows, named loans |
 | llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables |
 | rs | 1,000 | 275 | nothing |
+| cranelift | 1,000 | 19 | nothing |
 
-The rows need atto-source.llvm 624fda64a3, atto-source.java 3ec6a68d24 and
-atto-source.rs f169ce770d, or newer. Older versions reject some valid programs.
+The rows need atto-source.llvm 624fda64a3, atto-source.java 3ec6a68d24,
+atto-source.rs f169ce770d and atto-source.cranelift with
+[#1341](https://github.com/atto-lang/atto-source.cranelift/pull/1341), or newer. Older versions reject some valid programs.
 
 These numbers cover these programs only and are not proof of a complete checker.
 

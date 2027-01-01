@@ -23,6 +23,7 @@ use crate::wire_v1::{Fields, Json, WireError};
 pub const SCHEMA: &str = "atto-ownership-programs-v1";
 /// Placeholders that a case may use, sorted, with their operand count.
 const SPELLINGS: &[(&str, usize)] = &[
+    ("bind", 2),
     ("lend", 1),
     ("lend_mut", 1),
     ("loan", 2),
