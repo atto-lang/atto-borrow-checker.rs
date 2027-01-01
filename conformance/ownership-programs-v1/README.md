@@ -91,12 +91,10 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 | java | 39 | 14 | 10 | 4 |
 | llvm | 57 | 0 | 10 | 0 |
 | rs | 51 | 6 | 10 | 0 |
-| cranelift | 63 | 4 | 0 | 0 |
+| cranelift | 67 | 0 | 0 | 0 |
 
 The 10 gaps are the cases that send an object to an actor. java refuses to let an
-actor use a class from its own file, and the C++ compiler has no general actors. The
-4 cranelift cases without a graph are valid sends: the actor's own body has no graph
-yet. java rejects 4 valid cases, listed under
+actor use a class from its own file, and the C++ compiler has no general actors. java rejects 4 valid cases, listed under
 `known`; no compiler accepts a program that must be rejected. The 6 rs cases
 without a graph are rejected inside a loop body: the export stops at the error,
 and a graph that stops there cannot say whether the loop repeats.
@@ -108,12 +106,12 @@ Random programs, seed 1, 1,000 each:
 | java | 1,000 | 74 | named loans, sends |
 | llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables, sends |
 | rs | 1,000 | 275 | sends |
-| cranelift | 1,000 | 585 | nothing |
+| cranelift | 1,000 | 632 | nothing |
 
 The rows need atto-source.llvm 624fda64a3, atto-source.java d5f9fa9f,
 atto-source.rs with [#2584](https://github.com/atto-lang/atto-source.rs/pull/2584) and
 atto-source.cranelift with
-[#1362](https://github.com/atto-lang/atto-source.cranelift/pull/1362), or newer. Older versions reject some valid programs.
+[#1365](https://github.com/atto-lang/atto-source.cranelift/pull/1365), or newer. Older versions reject some valid programs.
 
 These numbers cover these programs only and are not proof of a complete checker.
 
