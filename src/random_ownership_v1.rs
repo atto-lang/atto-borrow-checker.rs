@@ -249,6 +249,22 @@ impl Writer {
                 out.push(Stmt::Throw);
                 return out;
             }
+            if in_loop && !self.skip.jump && self.random.below(8) == 0 {
+                // A jump on some paths only. A loop that always ends in its
+                // first run is often thrown away, so a bare jump is rare.
+                let limit = 1 + self.random.below(6) as u64;
+                let before = self.random.below(2);
+                let mut path = self.block(&scope, 3, before, false);
+                if !leaves(&path) {
+                    path.push(if self.random.below(2) == 0 {
+                        Stmt::Break
+                    } else {
+                        Stmt::Continue
+                    });
+                }
+                out.push(Stmt::If(limit, path, vec![]));
+                continue;
+            }
             match roll {
                 0..=7 => {
                     let var = self.declare(Kind::Owner);
@@ -881,9 +897,9 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
                 "end".to_string()
             }
             Stmt::While(counter, body) => {
-                out.push(format!("{pad}let int i{counter} = 0;"));
-                out.push(format!("{pad}while i{counter} < 2 {{"));
-                out.push(format!("{pad}  i{counter} = i{counter} + 1;"));
+                out.push(format!("{pad}let int n{counter} = 0;"));
+                out.push(format!("{pad}while n{counter} < 2 {{"));
+                out.push(format!("{pad}  n{counter} = n{counter} + 1;"));
                 write_block(body, kinds, indent + 1, out);
                 "}".to_string()
             }

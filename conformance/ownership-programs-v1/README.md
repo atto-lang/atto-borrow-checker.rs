@@ -97,12 +97,12 @@ Random programs, seed 1, 1,000 each:
 
 | Compiler | Right | Of those, confirmed by a graph | Left out |
 | --- | --- | --- | --- |
-| java | 1,000 | @J@ | arrows, named loans |
+| java | 1,000 | 113 | arrows, named loans |
 | llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables |
-| rs | 1,000 | @R@ | nothing |
+| rs | 1,000 | 277 | nothing |
 
 The llvm row needs atto-source.llvm 859b14bfd5 or newer, the java row
-atto-source.java 3ec6a68d24 or newer, and the rs row atto-source.rs @RS@ or newer. Older versions reject some valid programs.
+atto-source.java 3ec6a68d24 or newer, and the rs row atto-source.rs with pull request #2542 or newer. Older versions reject some valid programs.
 
 These numbers cover these programs only and are not proof of a complete checker.
 
