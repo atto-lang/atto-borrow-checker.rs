@@ -119,7 +119,7 @@ fn the_corpus_is_balanced_and_names_real_compilers() {
             .count()
     };
     assert_eq!(gaps("java"), 0);
-    assert_eq!(gaps("llvm"), 12);
+    assert_eq!(gaps("llvm"), 0);
     assert_eq!(gaps("rs"), 0);
 }
 

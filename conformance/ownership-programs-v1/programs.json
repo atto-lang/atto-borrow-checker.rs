@@ -33,8 +33,8 @@
         "lend": "rt borrow $1",
         "lend_mut": "rt mut borrow $1",
         "take": "rt take $1",
-        "loan": null,
-        "loan_mut": null
+        "loan": "val $1 = borrow! $2;",
+        "loan_mut": "val $1 = borrow! mut $2;"
       },
       "helpers": {
         "look": "fnc look(borrow C c): int { return c.x; }",
@@ -43,8 +43,8 @@
         "mixed": "fnc mixed(borrow mut C a, borrow C b): int { a.x = b.y; return a.x; }",
         "mixed_rev": "fnc mixed_rev(borrow C a, borrow mut C b): int { b.x = a.y; return b.x; }",
         "two": "fnc two(borrow mut C a, borrow mut C b): int { a.x = b.y; return a.x; }",
-        "eat": null,
-        "eat_and_look": null
+        "eat": "fnc eat(rebind C c): int { return c.x; }",
+        "eat_and_look": "fnc eat_and_look(rebind C a, borrow C b): int { return a.x + b.y; }"
       }
     },
     "rs": {

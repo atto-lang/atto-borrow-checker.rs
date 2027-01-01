@@ -10,8 +10,8 @@ compilers still spell differently:
 | `<<lend c>>` | Lend for reading during a call | `rt borrow c` | `c` | `borrow! c` |
 | `<<lend_mut c>>` | Lend for writing during a call | `rt mut borrow c` | `borrow! c` | `borrow! mut c` |
 | `<<take c>>` | Move | `rt take c` | `take! c` | `take! c` |
-| `<<loan v c>>` | Named read loan | no spelling yet | `val v = borrow! c;` | `val v = borrow! c;` |
-| `<<loan_mut w c>>` | Named write loan | no spelling yet | `val w = borrow! mut c;` | `val w = borrow! mut c;` |
+| `<<loan v c>>` | Named read loan | `val v = borrow! c;` | `val v = borrow! c;` | `val v = borrow! c;` |
+| `<<loan_mut w c>>` | Named write loan | `val w = borrow! mut c;` | `val w = borrow! mut c;` | `val w = borrow! mut c;` |
 
 `programs.json` holds the cases and the spellings. The `spec` dialect is the
 call syntax of atto-spec. It checks this repository's source rules.
@@ -53,14 +53,13 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
 | java | 26 | 15 | 0 | 0 |
-| llvm | 29 | 0 | 12 | 0 |
+| llvm | 41 | 0 | 0 | 0 |
 | rs | 38 | 3 | 0 | 0 |
 
-No compiler gave a wrong verdict on a case it can compile. The llvm row needs
-atto-source.llvm#2724, which lets class owners live inside branches and loops.
-The rs row needs atto-source.rs#2485 and atto-source.rs#2489. Its 3 cases without a graph are rejected
-inside a loop body: the export stops at the error, and a graph that stops there
-cannot say whether the loop repeats.
+Every compiler can write all 41 cases, and none gives a wrong verdict. The llvm
+row needs atto-source.llvm#2769, which adds named loans and receiving parameters.
+The 3 rs cases without a graph are rejected inside a loop body: the export stops
+at the error, and a graph that stops there cannot say whether the loop repeats.
 These numbers cover these programs only and are not proof of a complete checker.
 
 ## Left out on purpose
