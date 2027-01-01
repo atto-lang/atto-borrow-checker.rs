@@ -1,8 +1,8 @@
 # Shared ownership programs
 
-67 small programs that ask every Atto compiler the same ownership questions:
-32 valid ones and 35 that must be rejected. Each case has one expected verdict.
-The body of `main` is written once, with placeholders for the operations that
+76 small programs that ask every Atto compiler the same ownership questions:
+36 valid ones and 40 that must be rejected. Each case has one expected verdict.
+The body of `main`, or of an actor's `receive`, is written once, with placeholders for the operations that
 compilers still spell differently:
 
 | Placeholder | Meaning | llvm | rs | java | cranelift |
@@ -13,7 +13,11 @@ compilers still spell differently:
 | `<<loan v c>>` | Named read loan | `val v = borrow! c;` | `val v = borrow! c;` | `val v = borrow! c;` | `val v = borrow! c;` |
 | `<<loan_mut w c>>` | Named write loan | `val w = borrow! mut c;` | `val w = borrow! mut c;` | `val w = borrow! mut c;` | `val w = borrow! mut c;` |
 | `<<bind a c>>` | Variable that borrows | none | `let mut C a <- c;` | `let mut C a <- c;` | `let mut C a <- c;` |
+| `<<mail>>` | The object that an actor was sent | none | none | none | `mail.value` |
 | `<<send c>>` | Send to an actor, which then owns it | none | none | none | `sink.send(take! c);` |
+
+`mail` can also be the operand of another operation, as in `<<take mail>>`. A case that
+uses it is the body of a `receive`, and `main` is empty.
 
 `programs.json` holds the cases and the spellings. The `spec` dialect is the
 call syntax of atto-spec. It checks this repository's source rules. The `cranelift`
@@ -47,7 +51,8 @@ every machine, and the workflow uses seed 1. The results are in `out-rs/random`.
 The programs mix moves, loans, function and method calls, sends to an actor, branches, `match`, loops,
 `break`, `continue`, early returns and new values for old variables. They also use
 `let a <- b` and `set a <- b`, which borrow, `set a <- take! b`, and `try` with
-`catch`, `finally` and `throw`. About half of them must be rejected.
+`catch`, `finally` and `throw`. A third of them are the `receive` of an actor, and their first
+object is the one that it was sent. About half of them must be rejected.
 The expected verdict comes from a small flow analysis in
 `src/random_ownership_v1.rs`. It shares no code with the checker or a compiler.
 Programs without one clear verdict are thrown away: those that deserve both a
@@ -61,7 +66,7 @@ way, a compiler may assume that any statement in a `try` can throw, and that an 
 can pass a `catch`.
 
 A dialect lists parts that its compiler does not support yet under
-`random_skip`, each with a reason: `arrow`, `loan`, `jump` (`break` and `continue`),
+`random_skip`, each with a reason: `arrow`, `loan`, `jump` (`break` and `continue`), `mail` (received objects),
 `match`, `replace` (a new value for a variable), `send` or `try`.
 
 To look at a failing program, open `out-rs/random/programs/<case>.atto`. If the
@@ -88,12 +93,12 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
-| java | 39 | 14 | 10 | 4 |
-| llvm | 57 | 0 | 10 | 0 |
-| rs | 51 | 6 | 10 | 0 |
-| cranelift | 67 | 0 | 0 | 0 |
+| java | 39 | 14 | 19 | 4 |
+| llvm | 57 | 0 | 19 | 0 |
+| rs | 51 | 6 | 19 | 0 |
+| cranelift | 76 | 0 | 0 | 0 |
 
-The 10 gaps are the cases that send an object to an actor. java refuses to let an
+The 19 gaps are the cases in which an actor is sent an object. java refuses to let an
 actor use a class from its own file, and the C++ compiler has no general actors. java rejects 4 valid cases, listed under
 `known`; no compiler accepts a program that must be rejected. The 6 rs cases
 without a graph are rejected inside a loop body: the export stops at the error,
@@ -103,10 +108,10 @@ Random programs, seed 1, 1,000 each:
 
 | Compiler | Right | Of those, confirmed by a graph | Left out |
 | --- | --- | --- | --- |
-| java | 1,000 | 74 | named loans, sends |
-| llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables, sends |
-| rs | 1,000 | 275 | sends |
-| cranelift | 1,000 | 632 | nothing |
+| java | 1,000 | 74 | named loans, sends, mail |
+| llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables, sends, mail |
+| rs | 1,000 | 275 | sends, mail |
+| cranelift | 1,000 | 625 | nothing |
 
 The rows need atto-source.llvm 624fda64a3, atto-source.java d5f9fa9f,
 atto-source.rs with [#2584](https://github.com/atto-lang/atto-source.rs/pull/2584) and
