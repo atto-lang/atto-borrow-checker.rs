@@ -1,5 +1,6 @@
 //! Hybrid canonical verdict for conformance: V0 first, then `cyclic_v1` when
-//! V0 stops only at its restricted-CFG model limits.
+//! V0 stops only at its restricted-CFG model limits, or at an owner with a
+//! second definition.
 //!
 //! V0 (`crate::verify`) rejects every cycle and every divergent join
 //! (`E_CFG_CYCLE_UNPROVEN`, `E_CFG_JOIN_UNPROVEN`). Those are conservative
@@ -28,6 +29,10 @@
 //!   moved on every incoming path. Re-introducing a live owner (e.g. an
 //!   `Init` in a loop body without a `Drop`/`Move` before the back-edge) is an
 //!   adapter defect (`E_OWNER_DEF_REUSED`).
+//! - V0 allows one definition per owner. `set a <- new C();` fills `a` again,
+//!   which is safe once the old value is gone on every path, and `Reinitialize`
+//!   proves that. An owner still begins in one place: a second definition that
+//!   can run without the first one is an adapter defect.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,7 +57,76 @@ impl Engine {
 
 /// The V0 codes after which the hybrid consults `cyclic_v1`.
 pub fn is_cfg_model_limit(code: &str) -> bool {
-    return code == "E_CFG_JOIN_UNPROVEN" || code == "E_CFG_CYCLE_UNPROVEN";
+    return matches!(
+        code,
+        "E_CFG_JOIN_UNPROVEN" | "E_CFG_CYCLE_UNPROVEN" | "E_OWNER_DEF_REUSED"
+    );
+}
+
+/// The owner that an operation defines.
+fn defined(op: &Op) -> Option<u32> {
+    return match op {
+        Op::Init { owner, .. } => Some(*owner),
+        Op::Move { into, .. } | Op::Copy { into, .. } => Some(*into),
+        _ => None,
+    };
+}
+
+/// The second place where one owner begins: a definition that no earlier
+/// definition of the same owner precedes on every path to it.
+fn second_birth(program: &Program) -> Option<(u32, usize)> {
+    let mut definitions: BTreeMap<u32, usize> = BTreeMap::new();
+    for op in program.blocks.iter().flat_map(|block| &block.operations) {
+        if let Some(owner) = defined(op) {
+            *definitions.entry(owner).or_default() += 1;
+        }
+    }
+    definitions.retain(|_, count| *count > 1);
+    if definitions.is_empty() {
+        return None;
+    }
+    // Owners with a definition on every path to the start of a block.
+    let mut started: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    started.insert(program.entry, BTreeSet::new());
+    let blocks: BTreeMap<u32, &crate::Block> = program
+        .blocks
+        .iter()
+        .map(|block| (block.id, block))
+        .collect();
+    let mut work = vec![program.entry];
+    while let Some(id) = work.pop() {
+        let Some(block) = blocks.get(&id) else {
+            continue;
+        };
+        let mut after = started[&block.id].clone();
+        let defined = block.operations.iter().filter_map(defined);
+        after.extend(defined.filter(|owner| definitions.contains_key(owner)));
+        for next in &block.successors {
+            let before = started.get(next);
+            let joined: BTreeSet<u32> = match before {
+                Some(before) => before.intersection(&after).copied().collect(),
+                None => after.clone(),
+            };
+            if before != Some(&joined) {
+                started.insert(*next, joined);
+                work.push(*next);
+            }
+        }
+    }
+    let mut born = BTreeSet::new();
+    for block in &program.blocks {
+        let Some(mut started) = started.get(&block.id).cloned() else {
+            continue;
+        };
+        for (index, op) in block.operations.iter().enumerate() {
+            if let Some(owner) = defined(op).filter(|owner| definitions.contains_key(owner)) {
+                if started.insert(owner) && !born.insert(owner) {
+                    return Some((block.id, index));
+                }
+            }
+        }
+    }
+    return None;
 }
 
 /// Where a lowered operation came from.
@@ -80,6 +154,9 @@ pub fn check(program: &Program) -> Option<Result<(), Diagnostic>> {
         Ok(lowered) => lowered,
         Err(diagnostic) => return Some(Err(diagnostic)),
     };
+    if let Some((block, index)) = second_birth(program) {
+        return Some(Err(diag("E_OWNER_DEF_REUSED", block, index)));
+    }
     return Some(match cyclic_v1::check(&lowered.program) {
         Ok(_) => Ok(()),
         Err(error) => Err(map_error(&lowered, &error)),
@@ -116,7 +193,7 @@ fn lower(program: &Program) -> Option<Result<Lowered, Diagnostic>> {
     let mut referenced: BTreeSet<u32> = BTreeSet::new();
     let mut loan_owner: BTreeMap<u32, u32> = BTreeMap::new();
     for block in &program.blocks {
-        for op in &block.operations {
+        for (index, op) in block.operations.iter().enumerate() {
             match *op {
                 Op::Init { owner, traits: t } => {
                     introduced.insert(owner);
@@ -140,10 +217,10 @@ fn lower(program: &Program) -> Option<Result<Lowered, Diagnostic>> {
                 }
                 Op::Borrow { owner, loan, .. } => {
                     referenced.insert(owner);
-                    if let Some(previous) = loan_owner.insert(loan, owner) {
-                        if previous != owner {
-                            return None;
-                        }
+                    // V0 stops at the first repeated owner, so it may not have
+                    // seen this. Every loan still has one definition.
+                    if loan_owner.insert(loan, owner).is_some() {
+                        return Some(Err(diag("E_LOAN_DEF_REUSED", block.id, index)));
                     }
                 }
                 Op::ReadThrough { owner, .. } | Op::WriteThrough { owner, .. } => {

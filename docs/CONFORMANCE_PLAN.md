@@ -345,6 +345,10 @@ The `cyclic_v1` failures map to canonical codes as follows:
 
 - An owner introduced inside a loop body must be released (`Drop`/`Move`)
   before the back-edge; otherwise the graph is reported as `E_OWNER_DEF_REUSED`.
+- `set a <- new C();` may define the same owner again, after `DropIfOwned` or
+  `Move` on every path. The owner must already have begun on every path there:
+  the same id in two alternative arms is `E_OWNER_DEF_REUSED`. A loan has one
+  definition.
 - A loan must be live on every path that ends it.
 
 **Boundary.** A hybrid accept has **no V0 cleanup plan**. It is a
@@ -354,7 +358,7 @@ names its `engine` (`v0` or `cyclic_v1`), and the summary counts
 `decidedByCyclicV1`. Use `--engine v0` for strict-V0 classification.
 
 The corpus is `conformance/graph-cases-hybrid-v1.json` (header `"engine":
-"hybrid"`, 27 cases). `tests/hybrid_v1.rs` checks three properties:
+"hybrid"`, 32 cases). `tests/hybrid_v1.rs` checks three properties:
 
 - every case conforms;
 - V0 cannot decide the case, or already agrees on it;
