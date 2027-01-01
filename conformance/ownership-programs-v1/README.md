@@ -1,7 +1,7 @@
 # Shared ownership programs
 
-57 small programs that ask every Atto compiler the same ownership questions:
-28 valid ones and 29 that must be rejected. Each case has one expected verdict.
+67 small programs that ask every Atto compiler the same ownership questions:
+32 valid ones and 35 that must be rejected. Each case has one expected verdict.
 The body of `main` is written once, with placeholders for the operations that
 compilers still spell differently:
 
@@ -13,6 +13,7 @@ compilers still spell differently:
 | `<<loan v c>>` | Named read loan | `val v = borrow! c;` | `val v = borrow! c;` | `val v = borrow! c;` | `val v = borrow! c;` |
 | `<<loan_mut w c>>` | Named write loan | `val w = borrow! mut c;` | `val w = borrow! mut c;` | `val w = borrow! mut c;` | `val w = borrow! mut c;` |
 | `<<bind a c>>` | Variable that borrows | none | `let mut C a <- c;` | `let mut C a <- c;` | `let mut C a <- c;` |
+| `<<send c>>` | Send to an actor, which then owns it | none | none | none | `sink.send(take! c);` |
 
 `programs.json` holds the cases and the spellings. The `spec` dialect is the
 call syntax of atto-spec. It checks this repository's source rules. The `cranelift`
@@ -43,7 +44,7 @@ conformance/ownership-programs-v1/run.sh rs ../atto-source.rs out-rs --random 1 
 This also runs 1,000 random programs. The same seed gives the same programs on
 every machine, and the workflow uses seed 1. The results are in `out-rs/random`.
 
-The programs mix moves, loans, function and method calls, branches, `match`, loops,
+The programs mix moves, loans, function and method calls, sends to an actor, branches, `match`, loops,
 `break`, `continue`, early returns and new values for old variables. They also use
 `let a <- b` and `set a <- b`, which borrow, `set a <- take! b`, and `try` with
 `catch`, `finally` and `throw`. About half of them must be rejected.
@@ -61,7 +62,7 @@ can pass a `catch`.
 
 A dialect lists parts that its compiler does not support yet under
 `random_skip`, each with a reason: `arrow`, `loan`, `jump` (`break` and `continue`),
-`match`, `replace` (a new value for a variable) or `try`.
+`match`, `replace` (a new value for a variable), `send` or `try`.
 
 To look at a failing program, open `out-rs/random/programs/<case>.atto`. If the
 compiler is wrong, add a short version of it to `programs.json`.
@@ -87,12 +88,15 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
-| java | 39 | 14 | 0 | 4 |
-| llvm | 57 | 0 | 0 | 0 |
-| rs | 51 | 6 | 0 | 0 |
-| cranelift | 57 | 0 | 0 | 0 |
+| java | 39 | 14 | 10 | 4 |
+| llvm | 57 | 0 | 10 | 0 |
+| rs | 51 | 6 | 10 | 0 |
+| cranelift | 63 | 4 | 0 | 0 |
 
-Every compiler can write all 57 cases. java rejects 4 valid ones, listed under
+The 10 gaps are the cases that send an object to an actor. java refuses to let an
+actor use a class from its own file, and the C++ compiler has no general actors. The
+4 cranelift cases without a graph are valid sends: the actor's own body has no graph
+yet. java rejects 4 valid cases, listed under
 `known`; no compiler accepts a program that must be rejected. The 6 rs cases
 without a graph are rejected inside a loop body: the export stops at the error,
 and a graph that stops there cannot say whether the loop repeats.
@@ -101,14 +105,15 @@ Random programs, seed 1, 1,000 each:
 
 | Compiler | Right | Of those, confirmed by a graph | Left out |
 | --- | --- | --- | --- |
-| java | 1,000 | 74 | named loans |
-| llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables |
-| rs | 1,000 | 275 | nothing |
-| cranelift | 1,000 | 579 | nothing |
+| java | 1,000 | 74 | named loans, sends |
+| llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables, sends |
+| rs | 1,000 | 275 | sends |
+| cranelift | 1,000 | 585 | nothing |
 
 The rows need atto-source.llvm 624fda64a3, atto-source.java d5f9fa9f,
 atto-source.rs with [#2584](https://github.com/atto-lang/atto-source.rs/pull/2584) and
-atto-source.cranelift 86636658, or newer. Older versions reject some valid programs.
+atto-source.cranelift with
+[#1362](https://github.com/atto-lang/atto-source.cranelift/pull/1362), or newer. Older versions reject some valid programs.
 
 These numbers cover these programs only and are not proof of a complete checker.
 
