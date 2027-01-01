@@ -90,26 +90,25 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 | java | 39 | 14 | 0 | 4 |
 | llvm | 57 | 0 | 0 | 0 |
 | rs | 51 | 6 | 0 | 0 |
-| cranelift | 19 | 38 | 0 | 0 |
+| cranelift | 57 | 0 | 0 | 0 |
 
 Every compiler can write all 57 cases. java rejects 4 valid ones, listed under
 `known`; no compiler accepts a program that must be rejected. The 6 rs cases
 without a graph are rejected inside a loop body: the export stops at the error,
-and a graph that stops there cannot say whether the loop repeats. The cranelift
-report leaves out programs with `set`, loops and some other statements.
+and a graph that stops there cannot say whether the loop repeats.
 
 Random programs, seed 1, 1,000 each:
 
 | Compiler | Right | Of those, confirmed by a graph | Left out |
 | --- | --- | --- | --- |
-| java | 1,000 | 136 | arrows, named loans |
+| java | 1,000 | 74 | named loans |
 | llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables |
 | rs | 1,000 | 275 | nothing |
-| cranelift | 1,000 | 19 | nothing |
+| cranelift | 1,000 | 579 | nothing |
 
-The rows need atto-source.llvm 624fda64a3, atto-source.java 3ec6a68d24,
-atto-source.rs f169ce770d and atto-source.cranelift with
-[#1341](https://github.com/atto-lang/atto-source.cranelift/pull/1341), or newer. Older versions reject some valid programs.
+The rows need atto-source.llvm 624fda64a3, atto-source.java d5f9fa9f,
+atto-source.rs with [#2584](https://github.com/atto-lang/atto-source.rs/pull/2584) and
+atto-source.cranelift 86636658, or newer. Older versions reject some valid programs.
 
 These numbers cover these programs only and are not proof of a complete checker.
 
