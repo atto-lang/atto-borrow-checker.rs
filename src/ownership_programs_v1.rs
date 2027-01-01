@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::conformance_v1::{
     code_conforms, code_info, verdict_for_mir_with, BackendRecord, CodeClass, EngineMode,
 };
+use crate::random_ownership_v1::Skip;
 use crate::verdict_cache_v1::sha256;
 use crate::wire_v1::{Fields, Json, WireError};
 
@@ -160,6 +161,14 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
                 }
                 known.insert(id, reason);
             }
+        }
+        // Parts that random programs leave out, each with a reason.
+        if let Some(value) = d.opt("random_skip") {
+            let parts = table(value, &at)?;
+            if parts.values().any(Option::is_none) {
+                return Err(wire(&at, "random_skip needs a reason"));
+            }
+            Skip::of(parts.keys().map(String::as_str)).map_err(|e| wire(&at, e))?;
         }
         d.finish()?;
         if !spell

@@ -3,6 +3,9 @@
 # programs, and compare its verdicts with the expected ones.
 #
 #   run.sh <rs|llvm|java> <compiler checkout> <new output dir> [--require-graphs]
+#          [--random <seed> <count>]
+#
+# --random also runs that many random programs. The same seed gives the same ones.
 #
 # TOOL=<path> uses a report tool that is already built from that checkout:
 # attoc, atto-llvm-borrow-report, or the Java classes directory.
@@ -11,7 +14,8 @@ set -euo pipefail
 stop() { echo "run.sh: $*" >&2; exit 2; }
 trap 'stop "line $LINENO failed"' ERR
 
-[ $# -ge 3 ] || stop "usage: run.sh <rs|llvm|java> <compiler checkout> <new output dir> [--require-graphs]"
+usage="usage: run.sh <rs|llvm|java> <compiler checkout> <new output dir> [--require-graphs] [--random <seed> <count>]"
+[ $# -ge 3 ] || stop "$usage"
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 dialect=$1
@@ -19,6 +23,15 @@ compiler=$(cd "$2" && pwd)
 mkdir "$3"
 out=$(cd "$3" && pwd)
 shift 3
+graphs=()
+seed= count=
+while [ $# -gt 0 ]; do
+  case $1 in
+  --require-graphs) graphs=(--require-graphs); shift ;;
+  --random) [ $# -ge 3 ] || stop "$usage"; seed=$2 count=$3; shift 3 ;;
+  *) stop "$usage" ;;
+  esac
+done
 
 # The report names a commit, so the checkout has to be that commit.
 git -C "$compiler" diff --quiet HEAD || stop "$compiler has uncommitted changes"
@@ -26,25 +39,16 @@ sha=$(git -C "$compiler" rev-parse HEAD)
 
 cargo build --quiet --locked --release --manifest-path "$root/Cargo.toml" --bin atto-borrow-conform
 conform=${CARGO_TARGET_DIR:-$root/target}/release/atto-borrow-conform
-programs=$here/programs.json
-"$conform" render-programs "$programs" "$dialect" "$out/programs"
-
 tool=${TOOL:-}
 cd "$compiler"
+
+# Build the report tool once.
 case $dialect in
 rs)
   if [ -z "$tool" ]; then
     cargo build --quiet --locked --release --bin attoc --target-dir "$out/build"
     tool=$out/build/release/attoc
   fi
-  mkdir "$out/reports"
-  for program in "$out"/programs/*.atto; do
-    # attoc exits 1 for a rejected program. The report carries the verdict,
-    # and a missing report fails the comparison.
-    "$tool" --check "$program" --compiler-git-sha "$sha" \
-      --borrow-report "$out/reports/$(basename "$program").jsonl" >/dev/null 2>&1 || true
-  done
-  cat "$out"/reports/*.jsonl > "$out/report.jsonl"
   ;;
 llvm)
   if [ -z "$tool" ]; then
@@ -53,20 +57,50 @@ llvm)
     cmake --build "$out/build" --target atto-llvm-borrow-report --parallel >/dev/null
     tool=$out/build/atto-llvm-borrow-report
   fi
-  "$tool" --emit-borrow-report "$out"/programs/*.atto --out "$out/report.jsonl" --compiler-git-sha "$sha"
   ;;
 java)
   if [ -z "$tool" ]; then
     mvn -q -DskipTests compile
     tool=$compiler/target/classes
   fi
-  java -cp "$tool" dev.oreslang.types.BorrowReportCli \
-    --emit-borrow-report "$out"/programs/*.atto --out "$out/report.jsonl" --compiler-git-sha "$sha"
   ;;
 *) stop "no borrow report tool for $dialect" ;;
 esac
 
+# compare <programs.json> <dir>: write the programs, export a report, judge it.
+compare() {
+  local programs=$1 dir=$2 program verdict=0
+  "$conform" render-programs "$programs" "$dialect" "$dir/programs"
+  case $dialect in
+  rs)
+    mkdir "$dir/reports"
+    for program in "$dir"/programs/*.atto; do
+      # attoc exits 1 for a rejected program. The report carries the verdict,
+      # and a missing report fails the comparison.
+      "$tool" --check "$program" --compiler-git-sha "$sha" \
+        --borrow-report "$dir/reports/$(basename "$program").jsonl" >/dev/null 2>&1 || true
+    done
+    cat "$dir"/reports/*.jsonl > "$dir/report.jsonl"
+    ;;
+  llvm)
+    "$tool" --emit-borrow-report "$dir"/programs/*.atto --out "$dir/report.jsonl" --compiler-git-sha "$sha"
+    ;;
+  java)
+    java -cp "$tool" dev.oreslang.types.BorrowReportCli \
+      --emit-borrow-report "$dir"/programs/*.atto --out "$dir/report.jsonl" --compiler-git-sha "$sha"
+    ;;
+  esac
+  "$conform" check-programs "$programs" "$dialect" "$dir/report.jsonl" ${graphs[@]+"${graphs[@]}"} \
+    > "$dir/result.jsonl" || verdict=$?
+  grep -v '"outcome":"PASS"' "$dir/result.jsonl" || true
+  [ "$verdict" -le "$status" ] || status=$verdict
+}
+
 status=0
-"$conform" check-programs "$programs" "$dialect" "$out/report.jsonl" "$@" > "$out/result.jsonl" || status=$?
-grep -v '"outcome":"PASS"' "$out/result.jsonl" || true
+compare "$here/programs.json" "$out"
+if [ -n "$seed" ]; then
+  mkdir "$out/random"
+  "$conform" random-programs "$here/programs.json" "$dialect" "$seed" "$count" > "$out/random/programs.json"
+  compare "$out/random/programs.json" "$out/random"
+fi
 exit "$status"

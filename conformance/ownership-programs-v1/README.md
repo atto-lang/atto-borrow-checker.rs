@@ -31,6 +31,29 @@ repository can call that workflow for its own commits.
 To run the steps by hand, use `atto-borrow-conform render-programs` and
 `check-programs`.
 
+## Random programs
+
+```sh
+conformance/ownership-programs-v1/run.sh rs ../atto-source.rs out-rs --random 1 1000
+```
+
+This also runs 1,000 random programs. The same seed gives the same programs on
+every machine, and the workflow uses seed 1. The results are in `out-rs/random`.
+
+The programs mix moves, loans, calls, branches, loops, `break`, `continue`, early
+returns and new values for old variables. About half of them must be rejected.
+The expected verdict comes from a small flow analysis in
+`src/random_ownership_v1.rs`. It shares no code with the checker or a compiler.
+Programs without one clear verdict are thrown away: those that deserve both a
+move error and a borrow error, and those that raise the open question below.
+
+A dialect lists parts that its compiler does not support yet under
+`random_skip`, each with a reason: `loan`, `jump` (`break` and `continue`) or
+`replace` (a new value for a variable).
+
+To look at a failing program, open `out-rs/random/programs/<case>.atto`. If the
+compiler is wrong, add a short version of it to `programs.json`.
+
 ## Outcomes
 
 | Outcome | Fails | Meaning |
@@ -57,12 +80,21 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 | rs | 51 | 6 | 0 | 0 |
 
 Every compiler can write all 57 cases. java rejects 5 valid ones, listed under
-`known`; no compiler accepts a program that must be rejected. The llvm
-row needs atto-source.llvm#2769, which adds named loans and receiving parameters.
-The rs row needs atto-source.rs#2502, which ends a loan in each branch and keeps
-a branch that breaks out of a loop apart from the code after it. Its 6 cases
+`known`; no compiler accepts a program that must be rejected. The 6 rs cases
 without a graph are rejected inside a loop body: the export stops at the error,
 and a graph that stops there cannot say whether the loop repeats.
+
+Random programs, seed 1, 1,000 each:
+
+| Compiler | Right | Of those, confirmed by a graph | Left out |
+| --- | --- | --- | --- |
+| java | 1,000 | 81 | named loans, `break` and `continue` |
+| llvm | 1,000 | 1,000 | new values for variables |
+| rs | 1,000 | 429 | nothing |
+
+The rs row needs atto-source.rs#2508. An rs build from before atto-source.rs#2502
+accepts 2 of these programs that must be rejected.
+
 These numbers cover these programs only and are not proof of a complete checker.
 
 ## Left out on purpose

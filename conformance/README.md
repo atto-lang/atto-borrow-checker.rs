@@ -4,7 +4,7 @@
   Backends pin it by commit plus git blob SHA; they do not vendor copies.
 - `graph-cases-hybrid-v1.json`: 18 branch and loop cases for the hybrid verdict
   (`"engine": "hybrid"`): graphs V0 rejects only at its join/cycle limits.
-- `ownership-programs-v1/`: [41 programs with one expected verdict each](ownership-programs-v1/README.md),
+- `ownership-programs-v1/`: [57 programs with one expected verdict each](ownership-programs-v1/README.md), and random ones,
   spelled for each compiler.
 - `examples/`: **synthetic** golden files that show the result and report
   formats. They are not results from any real backend.
