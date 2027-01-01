@@ -405,8 +405,9 @@ fn mir_verdict(mir: &WireMir, result: Result<Proof, MirError>) -> Verdict {
     };
 }
 
-/// Apply the hybrid step to a V0 verdict: only V0's join/cycle model limits
-/// are re-decided, and only when the whole graph lowers onto cyclic_v1.
+/// Apply the hybrid step to a V0 verdict: only V0's join/cycle model limits and
+/// a repeated owner definition are re-decided, and only when the whole graph
+/// lowers onto cyclic_v1.
 fn hybrid_step(v0: Verdict, program: impl FnOnce() -> Option<crate::Program>) -> (Verdict, Engine) {
     let limited = v0.code().is_some_and(hybrid_v1::is_cfg_model_limit);
     if !limited {

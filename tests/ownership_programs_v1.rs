@@ -123,6 +123,7 @@ fn the_corpus_is_balanced_and_names_real_compilers() {
     // The C++ compiler refuses every `susp` declaration, so it cannot be asked.
     assert_eq!(gaps("llvm"), 8);
     assert_eq!(gaps("rs"), 0);
+    assert_eq!(gaps("cranelift"), 0);
 }
 
 #[test]
@@ -294,7 +295,7 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
     let random = |dialect: &str, seed: u64, count: usize| {
         random_ownership_v1::corpus(&document, dialect, seed, count)
     };
-    for dialect in ["rs", "llvm", "java"] {
+    for dialect in ["rs", "llvm", "java", "cranelift"] {
         let json = random(dialect, 1, 400).unwrap();
         assert_eq!(json, random(dialect, 1, 400).unwrap());
         assert_ne!(json, random(dialect, 2, 400).unwrap());
@@ -318,13 +319,14 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
         };
         // What `random_skip` lists for the dialect, and nothing else, is absent.
         assert!(uses("break;") && uses("continue;"));
-        assert_eq!(uses("set c"), dialect == "rs");
+        let arrows = dialect == "rs" || dialect == "cranelift";
+        assert_eq!(uses("set c") && uses("<<bind "), arrows);
         for text in ["throw ", "try {", "} finally {"] {
             assert_eq!(uses(text), dialect != "llvm", "{text}");
         }
         assert_eq!(uses("<<loan ") && uses("<<loan_mut "), dialect != "java");
         assert_eq!(uses("c0 = new C();"), dialect != "llvm");
-        assert_eq!(uses("match k over"), dialect != "llvm");
+        assert_eq!(uses("do match k over"), dialect != "llvm");
         for case in &programs.cases {
             let text = render(&programs, dialect, case).unwrap();
             assert!(matches!(text, Rendered::Source(_)), "{}", case.id);

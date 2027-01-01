@@ -911,7 +911,7 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
                 let operation = if *write { "loan_mut" } else { "loan" };
                 format!("<<{operation} {} {}>>", name(loan), name(of))
             }
-            Stmt::Bind { name: to, of } => format!("let C {} <- {};", name(to), name(of)),
+            Stmt::Bind { name: to, of } => format!("<<bind {} {}>>", name(to), name(of)),
             Stmt::Lean { name: to, of } => format!("set {} <- {};", name(to), name(of)),
             Stmt::Hand { into, from } => format!("set {} <- <<take {}>>;", name(into), name(from)),
             Stmt::Read(var) => format!("k = k + {}.x;", name(var)),
@@ -941,7 +941,7 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
                 format!("k = k + {helper}({});", arguments.join(", "))
             }
             Stmt::If(limit, yes, no) => {
-                out.push(format!("{pad}if k > {limit} then"));
+                out.push(format!("{pad}if k > {limit} do"));
                 write_block(yes, kinds, indent + 1, out);
                 if !no.is_empty() {
                     out.push(format!("{pad}else"));
@@ -950,7 +950,7 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
                 "fi".to_string()
             }
             Stmt::Match(arms) => {
-                out.push(format!("{pad}match k over"));
+                out.push(format!("{pad}do match k over"));
                 for (index, arm) in arms.iter().enumerate() {
                     let pattern = if index + 1 == arms.len() {
                         "_".to_string()
@@ -965,10 +965,10 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
             }
             Stmt::While(counter, body) => {
                 out.push(format!("{pad}let int n{counter} = 0;"));
-                out.push(format!("{pad}while n{counter} < 2 {{"));
+                out.push(format!("{pad}while n{counter} < 2 do"));
                 out.push(format!("{pad}  n{counter} = n{counter} + 1;"));
                 write_block(body, kinds, indent + 1, out);
-                "}".to_string()
+                "done".to_string()
             }
             Stmt::Try(body, handler, last) => {
                 out.push(format!("{pad}try {{"));
