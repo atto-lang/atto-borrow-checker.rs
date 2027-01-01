@@ -53,11 +53,13 @@ pub struct Skip {
     pub send: bool,
     /// A program that is the `receive` of an actor and uses the object it was sent.
     pub mail: bool,
+    /// `if` and `match` that give a value.
+    pub value: bool,
 }
 
 impl Skip {
-    pub const NAMES: [&'static str; 8] = [
-        "arrow", "jump", "loan", "mail", "match", "replace", "send", "try",
+    pub const NAMES: [&'static str; 9] = [
+        "arrow", "jump", "loan", "mail", "match", "replace", "send", "try", "value",
     ];
 
     pub fn of<'a>(names: impl Iterator<Item = &'a str>) -> Result<Skip, String> {
@@ -72,6 +74,7 @@ impl Skip {
                 "replace" => skip.replace = true,
                 "send" => skip.send = true,
                 "try" => skip.try_ = true,
+                "value" => skip.value = true,
                 _ => return Err(format!("random_skip: unknown part {name:?}")),
             }
         }
@@ -151,6 +154,14 @@ enum Stmt {
     Call(usize, Vec<Var>),
     If(u64, Vec<Stmt>, Vec<Stmt>),
     Match(Vec<Vec<Stmt>>),
+    /// An `if`, or a `match` when there is no limit, whose value goes into the
+    /// new variable `into`, or is the next number. Each arm is the one
+    /// statement that would do the same.
+    Value {
+        into: Option<Var>,
+        limit: Option<u64>,
+        arms: Vec<Vec<Stmt>>,
+    },
     While(Var, Vec<Stmt>),
     /// `try`, its `catch` block and its `finally` block. An empty last block
     /// means that there is no `finally`.
@@ -225,6 +236,61 @@ impl Writer {
         return Stmt::Lean { name, of };
     }
 
+    /// A call of a helper, and with `pure` of one that changes no argument.
+    fn call(&mut self, scope: &[Var], owner: Var, pure: bool) -> Stmt {
+        let fits: Vec<usize> = (0..HELPERS.len())
+            .filter(|helper| !pure || !HELPERS[*helper].1.contains(&Pass::LendMut))
+            .collect();
+        let helper = fits[self.random.below(fits.len())];
+        let arguments = HELPERS[helper]
+            .1
+            .iter()
+            .map(|_| {
+                self.pick(scope, |kind| kind == Kind::Owner)
+                    .unwrap_or(owner)
+            })
+            .collect();
+        return Stmt::Call(helper, arguments);
+    }
+
+    /// An `if` or `match` that gives a number, or an owner for a new variable.
+    /// atto-spec chapter 27: nothing in a value `if` may change anything. It may
+    /// move an owner.
+    fn value(&mut self, scope: &mut Vec<Var>, owner: Var) -> Stmt {
+        let limit = (self.skip.match_ || self.random.below(2) == 0)
+            .then(|| 1 + self.random.below(6) as u64);
+        let count = match limit {
+            Some(_) => 2,
+            None => 2 + self.random.below(2),
+        };
+        let into = (self.random.below(3) == 0).then(|| self.declare(Kind::Owner));
+        let arms = (0..count)
+            .map(|_| {
+                let from = self
+                    .pick(scope, |kind| kind == Kind::Owner)
+                    .unwrap_or(owner);
+                let any = self.pick(scope, |_| true).unwrap_or(owner);
+                let roll = self.random.below(3);
+                return vec![match (into, roll) {
+                    (Some(into), 0) => Stmt::New(into),
+                    (Some(into), _) => Stmt::Move {
+                        into,
+                        from,
+                        call: roll == 1,
+                    },
+                    (None, 0) => Stmt::Read(any),
+                    (None, 1) => Stmt::Method {
+                        on: any,
+                        write: false,
+                    },
+                    (None, _) => self.call(scope, owner, limit.is_some()),
+                }];
+            })
+            .collect();
+        scope.extend(into);
+        return Stmt::Value { into, limit, arms };
+    }
+
     /// A `finally` block for every third `try`, and an empty one for the rest.
     fn last_block(&mut self, scope: &[Var], depth: usize) -> Vec<Stmt> {
         if self.random.below(3) != 0 {
@@ -261,6 +327,11 @@ impl Writer {
             }
             if !self.skip.send && self.random.below(14) == 0 {
                 out.push(Stmt::Send(owner));
+                continue;
+            }
+            if !self.skip.value && self.random.below(10) == 0 {
+                let statement = self.value(&mut scope, owner);
+                out.push(statement);
                 continue;
             }
             if !self.skip.try_ && depth < 3 && self.random.below(12) == 0 {
@@ -343,16 +414,8 @@ impl Writer {
                     });
                 }
                 55..=67 => {
-                    let helper = self.random.below(HELPERS.len());
-                    let arguments = HELPERS[helper]
-                        .1
-                        .iter()
-                        .map(|_| {
-                            self.pick(&scope, |kind| kind == Kind::Owner)
-                                .unwrap_or(owner)
-                        })
-                        .collect();
-                    out.push(Stmt::Call(helper, arguments));
+                    let statement = self.call(&scope, owner, false);
+                    out.push(statement);
                 }
                 68..=71 if depth < 3 && !self.skip.match_ => {
                     let arms: Vec<Vec<Stmt>> = (0..2 + self.random.below(2))
@@ -500,7 +563,7 @@ impl<'a> Graph<'a> {
         for statement in block {
             match statement {
                 Stmt::If(_, yes, no) => at = self.arms(&[yes, no], at, exits)?,
-                Stmt::Match(arms) => {
+                Stmt::Match(arms) | Stmt::Value { arms, .. } => {
                     let arms: Vec<&[Stmt]> = arms.iter().map(Vec::as_slice).collect();
                     at = self.arms(&arms, at, exits)?;
                 }
@@ -595,6 +658,7 @@ fn declared(block: &[Stmt], out: &mut Vec<Var>) {
                 declared(no, out);
             }
             Stmt::Match(arms) => arms.iter().for_each(|arm| declared(arm, out)),
+            Stmt::Value { into, .. } => out.extend(into),
             Stmt::While(_, body) => declared(body, out),
             Stmt::Try(body, handler, last) => {
                 declared(body, out);
@@ -813,6 +877,7 @@ fn step(
         }
         Stmt::If(..)
         | Stmt::Match(..)
+        | Stmt::Value { .. }
         | Stmt::While(..)
         | Stmt::Try(..)
         | Stmt::Throw
@@ -830,7 +895,9 @@ fn moves_outer_owner(block: &[Stmt], first_inner: Option<Var>) -> bool {
         Stmt::If(_, yes, no) => {
             moves_outer_owner(yes, first_inner) || moves_outer_owner(no, first_inner)
         }
-        Stmt::Match(arms) => arms.iter().any(|arm| moves_outer_owner(arm, first_inner)),
+        Stmt::Match(arms) | Stmt::Value { arms, .. } => {
+            arms.iter().any(|arm| moves_outer_owner(arm, first_inner))
+        }
         // Variables are numbered in order, so those after the counter are inner.
         Stmt::While(counter, body) => moves_outer_owner(body, Some(*counter)),
         Stmt::Try(body, handler, last) => [body, handler, last]
@@ -920,7 +987,9 @@ enum First {
 fn can_stay_in_mail(block: &[Stmt]) -> bool {
     return block.iter().all(|statement| match statement {
         Stmt::If(_, yes, no) => can_stay_in_mail(yes) && can_stay_in_mail(no),
-        Stmt::Match(arms) => arms.iter().all(|arm| can_stay_in_mail(arm)),
+        Stmt::Match(arms) | Stmt::Value { arms, .. } => {
+            arms.iter().all(|arm| can_stay_in_mail(arm))
+        }
         Stmt::While(_, body) => can_stay_in_mail(body),
         Stmt::Try(body, handler, last) => [body, handler, last].iter().all(|b| can_stay_in_mail(b)),
         Stmt::Write(var) | Stmt::Replace(var) => *var != 0,
@@ -948,19 +1017,42 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
         "mail" => "<<mail>>.x".to_string(),
         name => format!("{name}.x"),
     };
+    // What a statement adds to the number, or puts into its new variable.
+    let value = |statement: &Stmt| match statement {
+        Stmt::Move { from, call, .. } => {
+            let (open, close) = if *call { ("make(", ")") } else { ("", "") };
+            format!("{open}<<take {}>>{close}", name(from))
+        }
+        Stmt::Read(var) => format!("k + {}", field(var)),
+        Stmt::Method { on, write } => {
+            format!("k + {}.{}()", name(on), if *write { "grow" } else { "sum" })
+        }
+        Stmt::Call(helper, arguments) => {
+            let (helper, passes) = HELPERS[*helper];
+            let arguments: Vec<String> = passes
+                .iter()
+                .zip(arguments)
+                .map(|(pass, var)| {
+                    let operation = match pass {
+                        Pass::Lend => "lend",
+                        Pass::LendMut => "lend_mut",
+                        Pass::Take => "take",
+                    };
+                    return format!("<<{operation} {}>>", name(var));
+                })
+                .collect();
+            format!("k + {helper}({})", arguments.join(", "))
+        }
+        _ => "new C()".to_string(),
+    };
     let pad = "  ".repeat(indent);
     for statement in block {
         let text = match statement {
             Stmt::New(0) if first == First::InMail => continue,
             Stmt::New(0) if first == First::Taken => "let mut C c0 = <<take mail>>;".to_string(),
             Stmt::New(var) => format!("let mut C {} = new C();", name(var)),
-            Stmt::Move { into, from, call } => {
-                let (open, close) = if *call { ("make(", ")") } else { ("", "") };
-                format!(
-                    "let mut C {} = {open}<<take {}>>{close};",
-                    name(into),
-                    name(from)
-                )
+            Stmt::Move { into, .. } => {
+                format!("let mut C {} = {};", name(into), value(statement))
             }
             Stmt::Loan {
                 name: loan,
@@ -973,33 +1065,33 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
             Stmt::Bind { name: to, of } => format!("<<bind {} {}>>", name(to), name(of)),
             Stmt::Lean { name: to, of } => format!("set {} <- {};", name(to), name(of)),
             Stmt::Hand { into, from } => format!("set {} <- <<take {}>>;", name(into), name(from)),
-            Stmt::Read(var) => format!("k = k + {};", field(var)),
-            Stmt::Write(var) => format!("{0}.x = {0}.x + 2;", name(var)),
-            Stmt::Method { on, write } => {
-                format!(
-                    "k = k + {}.{}();",
-                    name(on),
-                    if *write { "grow" } else { "sum" }
-                )
+            Stmt::Read(_) | Stmt::Method { .. } | Stmt::Call(..) => {
+                format!("k = {};", value(statement))
             }
+            Stmt::Value { into, limit, arms } => {
+                let arms: Vec<String> = arms.iter().map(|arm| value(&arm[0])).collect();
+                let chosen = match limit {
+                    Some(limit) => format!("if k > {limit} then {} fi", arms.join(" else ")),
+                    None => {
+                        let last = arms.len() - 1;
+                        let arms = arms.iter().enumerate().map(|(index, arm)| {
+                            if index == last {
+                                return format!("on _ -> {arm}");
+                            }
+                            return format!("on {} -> {arm}", index + 1);
+                        });
+                        let arms: Vec<String> = arms.collect();
+                        format!("match k over {} end", arms.join(" "))
+                    }
+                };
+                match into {
+                    Some(into) => format!("let mut C {} = {chosen};", name(into)),
+                    None => format!("k = {chosen};"),
+                }
+            }
+            Stmt::Write(var) => format!("{0}.x = {0}.x + 2;", name(var)),
             Stmt::Replace(var) => format!("{} = new C();", name(var)),
             Stmt::Send(var) => format!("<<send {}>>", name(var)),
-            Stmt::Call(helper, arguments) => {
-                let (helper, passes) = HELPERS[*helper];
-                let arguments: Vec<String> = passes
-                    .iter()
-                    .zip(arguments)
-                    .map(|(pass, var)| {
-                        let operation = match pass {
-                            Pass::Lend => "lend",
-                            Pass::LendMut => "lend_mut",
-                            Pass::Take => "take",
-                        };
-                        return format!("<<{operation} {}>>", name(var));
-                    })
-                    .collect();
-                format!("k = k + {helper}({});", arguments.join(", "))
-            }
             Stmt::If(limit, yes, no) => {
                 out.push(format!("{pad}if k > {limit} do"));
                 write_block(yes, kinds, first, indent + 1, out);
