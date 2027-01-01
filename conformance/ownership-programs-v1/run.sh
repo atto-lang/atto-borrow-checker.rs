@@ -2,19 +2,19 @@
 # Build one compiler's borrow-report tool, run it on the shared ownership
 # programs, and compare its verdicts with the expected ones.
 #
-#   run.sh <rs|llvm|java> <compiler checkout> <new output dir> [--require-graphs]
+#   run.sh <rs|llvm|java|cranelift> <compiler checkout> <new output dir> [--require-graphs]
 #          [--random <seed> <count>]
 #
 # --random also runs that many random programs. The same seed gives the same ones.
 #
 # TOOL=<path> uses a report tool that is already built from that checkout:
-# attoc, atto-llvm-borrow-report, or the Java classes directory.
+# attoc, atto-llvm-borrow-report, the Java classes directory, or attoc-cranelift.
 # Exit status: 0 as expected, 1 a compiler disagrees, 2 the run did not happen.
 set -euo pipefail
 stop() { echo "run.sh: $*" >&2; exit 2; }
 trap 'stop "line $LINENO failed"' ERR
 
-usage="usage: run.sh <rs|llvm|java> <compiler checkout> <new output dir> [--require-graphs] [--random <seed> <count>]"
+usage="usage: run.sh <rs|llvm|java|cranelift> <compiler checkout> <new output dir> [--require-graphs] [--random <seed> <count>]"
 [ $# -ge 3 ] || stop "$usage"
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -64,6 +64,12 @@ java)
     tool=$compiler/target/classes
   fi
   ;;
+cranelift)
+  if [ -z "$tool" ]; then
+    cargo build --quiet --locked --release --bin attoc-cranelift --target-dir "$out/build"
+    tool=$out/build/release/attoc-cranelift
+  fi
+  ;;
 *) stop "no borrow report tool for $dialect" ;;
 esac
 
@@ -82,7 +88,7 @@ compare() {
     done
     cat "$dir"/reports/*.jsonl > "$dir/report.jsonl"
     ;;
-  llvm)
+  llvm | cranelift)
     "$tool" --emit-borrow-report "$dir"/programs/*.atto --out "$dir/report.jsonl" --compiler-git-sha "$sha"
     ;;
   java)
