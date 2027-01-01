@@ -19,7 +19,7 @@
         "take": "take! $1",
         "loan": null,
         "loan_mut": null,
-        "bind": "let C $1 <- $2;"
+        "bind": "let mut C $1 <- $2;"
       },
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",
@@ -69,7 +69,7 @@
         "take": "take! $1",
         "loan": "val $1 = borrow! $2;",
         "loan_mut": "val $1 = borrow! mut $2;",
-        "bind": "let C $1 <- $2;"
+        "bind": "let mut C $1 <- $2;"
       },
       "helpers": {
         "look": "fnc look(rebind C c): int { return c.x; }",
@@ -91,7 +91,7 @@
         "take": "take! $1",
         "loan": "val $1 = borrow! $2;",
         "loan_mut": "val $1 = borrow! mut $2;",
-        "bind": "let C $1 <- $2;"
+        "bind": "let mut C $1 <- $2;"
       },
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",
@@ -111,8 +111,7 @@
         "ok-move-after-loan-in-branch": "a named loan lasts until the end of its scope, not until its last use"
       },
       "random_skip": {
-        "loan": "a named loan lasts until the end of its scope, not until its last use",
-        "arrow": "a loan may start or end only directly in the block that declares its variable"
+        "loan": "a named loan lasts until the end of its scope, not until its last use"
       }
     },
     "cranelift": {

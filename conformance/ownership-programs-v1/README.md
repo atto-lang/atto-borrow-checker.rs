@@ -12,7 +12,7 @@ compilers still spell differently:
 | `<<take c>>` | Move | `rt take c` | `take! c` | `take! c` | `take! c` |
 | `<<loan v c>>` | Named read loan | `val v = borrow! c;` | `val v = borrow! c;` | `val v = borrow! c;` | `val v = borrow! c;` |
 | `<<loan_mut w c>>` | Named write loan | `val w = borrow! mut c;` | `val w = borrow! mut c;` | `val w = borrow! mut c;` | `val w = borrow! mut c;` |
-| `<<bind a c>>` | Variable that borrows | none | `let C a <- c;` | `let C a <- c;` | `let mut C a <- c;` |
+| `<<bind a c>>` | Variable that borrows | none | `let mut C a <- c;` | `let mut C a <- c;` | `let mut C a <- c;` |
 
 `programs.json` holds the cases and the spellings. The `spec` dialect is the
 call syntax of atto-spec. It checks this repository's source rules. The `cranelift`

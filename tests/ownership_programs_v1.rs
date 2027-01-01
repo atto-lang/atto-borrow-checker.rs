@@ -318,7 +318,7 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
         };
         // What `random_skip` lists for the dialect, and nothing else, is absent.
         assert!(uses("break;") && uses("continue;"));
-        let arrows = dialect == "rs" || dialect == "cranelift";
+        let arrows = dialect != "llvm";
         assert_eq!(uses("set c") && uses("<<bind "), arrows);
         for text in ["throw ", "try {", "} finally {"] {
             assert_eq!(uses(text), dialect != "llvm", "{text}");
