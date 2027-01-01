@@ -102,6 +102,7 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 | rs | 51 | 6 | 19 | 0 |
 | cranelift | 76 | 0 | 0 | 0 |
 | llvm-actors | 63 | 13 | 0 | 0 |
+| rs-nominal | 63 | 13 | 0 | 0 |
 
 The 19 gaps are the cases in which an actor is sent an object. java refuses to let an
 actor use a class from its own file, and the C++ compiler has no general actors. java rejects 4 valid cases, listed under
@@ -118,12 +119,14 @@ Random programs, seed 1, 1,000 each:
 | rs | 1,000 | 275 | sends, mail |
 | cranelift | 1,000 | 625 | nothing |
 | llvm-actors | 1,000 | 380 | nothing |
+| rs-nominal | 1,000 | 380 | nothing |
 
 The rows need atto-source.llvm daa364c893, atto-source.java d5f9fa9f,
-atto-source.rs with [#2584](https://github.com/atto-lang/atto-source.rs/pull/2584) and
+atto-source.rs with [#2584](https://github.com/atto-lang/atto-source.rs/pull/2584)
+(`rs-nominal`: [#2596](https://github.com/atto-lang/atto-source.rs/pull/2596)) and
 atto-source.cranelift with
-[#1365](https://github.com/atto-lang/atto-source.cranelift/pull/1365), or newer. Older versions reject some valid programs. `llvm-actors` has
-fewer graphs until the next copy of the cranelift frontend.
+[#1365](https://github.com/atto-lang/atto-source.cranelift/pull/1365), or newer. Older versions reject some valid programs. `llvm-actors` and
+`rs-nominal` have fewer graphs until the next copy of the cranelift frontend.
 
 These numbers cover these programs only and are not proof of a complete checker.
 
