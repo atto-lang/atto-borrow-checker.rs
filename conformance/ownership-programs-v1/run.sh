@@ -8,7 +8,7 @@
 # --random also runs that many random programs. The same seed gives the same ones.
 #
 # TOOL=<path> uses a report tool that is already built from that checkout:
-# attoc, atto-nominal-wasm, atto-llvm-borrow-report, atto-llvm, the Java classes directory, or
+# attoc, atto-nominal-wasm, atto-llvm-borrow-report, atto-llvm, the Java class path (classes and libraries), or
 # attoc-cranelift, oresnet.dll.
 # Exit status: 0 as expected, 1 a compiler disagrees, 2 the run did not happen.
 set -euo pipefail
@@ -81,8 +81,9 @@ llvm-actors)
   ;;
 java | graal)
   if [ -z "$tool" ]; then
-    mvn -q -DskipTests compile
-    tool=$compiler/target/classes
+    # Linking a program with imports needs the compiler's libraries too.
+    mvn -q -DskipTests compile dependency:build-classpath -DincludeScope=runtime -Dmdep.outputFile="$out/classpath"
+    tool=$compiler/target/classes:$(cat "$out/classpath")
   fi
   ;;
 cranelift)
@@ -134,8 +135,8 @@ compare() {
     "$tool" --emit-borrow-report "$dir"/programs/*.atto --out "$dir/report.jsonl" --compiler-git-sha "$sha"
     ;;
   java | graal)
-    java -cp "$tool" dev.oreslang.types.BorrowReportCli --link-imports \
-      --emit-borrow-report "$dir"/programs/*.atto --out "$dir/report.jsonl" --compiler-git-sha "$sha"
+    java -cp "$tool" dev.oreslang.types.BorrowReportCli \
+      --emit-borrow-report "$dir"/programs/*.atto --out "$dir/report.jsonl" --compiler-git-sha "$sha" --link-imports
     ;;
   esac
   "$conform" check-programs "$programs" "$dialect" "$dir/report.jsonl" --backend "$backend" ${graphs[@]+"${graphs[@]}"} \
