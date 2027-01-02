@@ -1,6 +1,6 @@
 # Shared ownership programs
 
-90 small programs that ask every Atto compiler the same ownership questions:
+91 small programs that ask every Atto compiler the same ownership questions:
 44 valid ones and 46 that must be rejected. Each case has one expected verdict.
 The body of `main`, or of an actor's `receive`, is written once, with placeholders for the operations that
 compilers still spell differently:
@@ -99,17 +99,20 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
-| java | 44 | 23 | 19 | 4 |
-| llvm | 62 | 0 | 28 | 0 |
-| rs | 55 | 16 | 19 | 0 |
+| java | 44 | 41 | 0 | 6 |
+| llvm | 62 | 0 | 29 | 0 |
+| rs | 55 | 16 | 20 | 0 |
 | cranelift | 90 | 0 | 0 | 0 |
 | llvm-actors | 90 | 0 | 0 | 0 |
 | rs-nominal | 76 | 14 | 0 | 0 |
 | net | 15 | 70 | 0 | 5 |
 
-19 gaps are the cases in which an actor is sent an object. java refuses to let an
-actor use a class from its own file, and the C++ compiler has no general actors. java rejects 4 valid cases, listed under
-`known`; no compiler accepts a program that must be rejected. 8 of the rs cases
+20 gaps are the cases in which an actor is sent an object: the C++ compiler has no
+general actors, and they are not written for rs yet. java rejects 6 valid cases, listed under
+`known`. Five are named loans that it ends too late. In the sixth, an actor runs a loop
+while its object is lent: java counts such a loop as a wait, because it may hand over its
+thread there. So the random programs for java leave actors out. No compiler accepts a program
+that must be rejected. 8 of the rs cases
 without a graph are rejected inside a loop body: the export stops at the error,
 and a graph that stops there cannot say whether the loop repeats.
 

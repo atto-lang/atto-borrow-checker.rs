@@ -111,7 +111,7 @@
       }
     },
     "java": {
-      "status": "atto-source.java main, 2026-12-31",
+      "status": "atto-source.java main, 2027-01-01",
       "spell": {
         "lend": "borrow! $1",
         "lend_mut": "borrow! mut $1",
@@ -138,9 +138,13 @@
         "ok-loan-ends-per-branch": "a named loan lasts until the end of its scope, not until its last use",
         "ok-loan-inside-iteration": "a named loan lasts until the end of its scope, not until its last use",
         "ok-write-loans-in-turn": "a named loan lasts until the end of its scope, not until its last use",
-        "ok-move-after-loan-in-branch": "a named loan lasts until the end of its scope, not until its last use"
+        "ok-move-after-loan-in-branch": "a named loan lasts until the end of its scope, not until its last use",
+        "ok-mail-take-after-loan": "a named loan lasts until the end of its scope, not until its last use",
+        "ok-mail-loop-under-loan": "no loan may be live across a loop in a receive or a waiting function, because the loop may hand over its thread"
       },
       "random_skip": {
+        "mail": "no loan may be live across a loop in a receive or a waiting function, because the loop may hand over its thread",
+        "send": "no loan may be live across a loop in a receive or a waiting function, because the loop may hand over its thread",
         "loan": "a named loan lasts until the end of its scope, not until its last use"
       }
     },
@@ -1046,6 +1050,21 @@
         "else",
         "  eat(<<take mail>>);",
         "fi"
+      ]
+    },
+    {
+      "id": "ok-mail-loop-under-loan",
+      "title": "An actor runs a loop while its object is lent",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = <<take mail>>;",
+        "<<bind d c>>",
+        "let int n = 0;",
+        "while n < 3 do",
+        "  n = n + d.x;",
+        "done",
+        "look(<<lend c>>);"
       ]
     },
     {
