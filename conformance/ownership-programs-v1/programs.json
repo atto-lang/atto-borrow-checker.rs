@@ -74,6 +74,7 @@
       },
       "random_skip": {
         "match": "the C++ compiler has no match statement",
+        "leave": "it assumes that every loop can repeat",
         "replace": "a class variable cannot be given a new value",
         "mail": "general actors go through the frontend that the cranelift dialect tests",
         "send": "general actors go through the frontend that the cranelift dialect tests",

@@ -8,13 +8,15 @@
 //! shares no code with the checker engines or with a compiler, so a mistake in
 //! one of them is not repeated here.
 //!
-//! A loop that always ends in its first run is thrown away too when a `break` is
-//! one of its exits: a compiler may assume that a loop can repeat.
+//! A loop may move an object that was made outside it if that path then always
+//! leaves the loop. Some compilers still assume that every loop can repeat; for
+//! them, `leave` under `random_skip` also throws away loops that always end in
+//! their first run with a `break`.
 //!
 //! Three kinds of program are thrown away, because no single verdict is right:
 //! - both a use after move and a borrow conflict, as compilers may report either;
-//! - a loop body that moves an outer owner and is safe only because it then
-//!   leaves the loop or replaces the owner. atto-spec has not settled that;
+//! - a loop body that moves an outer owner and also gives that variable a new
+//!   value. atto-spec has not settled that;
 //! - a variable that borrows on some path (`a <- b`) and is then written, moved
 //!   or lent. It is an error or unsupported, but the code is not settled.
 //!
@@ -55,11 +57,13 @@ pub struct Skip {
     pub mail: bool,
     /// `if` and `match` that give a value.
     pub value: bool,
+    /// Code that is right only because it always leaves the loop it is in.
+    pub leave: bool,
 }
 
 impl Skip {
-    pub const NAMES: [&'static str; 9] = [
-        "arrow", "jump", "loan", "mail", "match", "replace", "send", "try", "value",
+    pub const NAMES: [&'static str; 10] = [
+        "arrow", "jump", "leave", "loan", "mail", "match", "replace", "send", "try", "value",
     ];
 
     pub fn of<'a>(names: impl Iterator<Item = &'a str>) -> Result<Skip, String> {
@@ -70,6 +74,7 @@ impl Skip {
                 "loan" => skip.loan = true,
                 "mail" => skip.mail = true,
                 "jump" => skip.jump = true,
+                "leave" => skip.leave = true,
                 "match" => skip.match_ = true,
                 "replace" => skip.replace = true,
                 "send" => skip.send = true,
@@ -946,9 +951,81 @@ fn jumps(block: &[Stmt], fits: &dyn Fn(&Stmt) -> bool) -> bool {
     });
 }
 
-/// The one right verdict, or `None` when there is not exactly one.
-fn verdict(body: &[Stmt]) -> Option<Option<&'static str>> {
-    if breaks_at_once(body) {
+/// Does a loop body move an owner that was made outside that body, and also give
+/// that variable a new value or a lender?
+fn moves_and_refills(block: &[Stmt]) -> bool {
+    return block.iter().any(|statement| match statement {
+        Stmt::If(_, yes, no) => moves_and_refills(yes) || moves_and_refills(no),
+        Stmt::Match(arms) | Stmt::Value { arms, .. } => {
+            arms.iter().any(|arm| moves_and_refills(arm))
+        }
+        Stmt::Try(body, handler, last) => [body, handler, last]
+            .iter()
+            .any(|block| moves_and_refills(block)),
+        Stmt::While(counter, body) => {
+            let (mut gone, mut filled) = (BTreeSet::new(), BTreeSet::new());
+            moved_and_filled(body, &mut gone, &mut filled);
+            moves_and_refills(body) || gone.intersection(&filled).any(|var| var < counter)
+        }
+        _ => false,
+    });
+}
+
+/// The variables that a block moves, and those that it sets.
+fn moved_and_filled(block: &[Stmt], gone: &mut BTreeSet<Var>, filled: &mut BTreeSet<Var>) {
+    for statement in block {
+        match statement {
+            Stmt::If(_, yes, no) => {
+                moved_and_filled(yes, gone, filled);
+                moved_and_filled(no, gone, filled);
+            }
+            Stmt::Match(arms) => {
+                for arm in arms {
+                    moved_and_filled(arm, gone, filled);
+                }
+            }
+            Stmt::Value { into, arms, .. } => {
+                filled.extend(into.iter().copied());
+                for arm in arms {
+                    moved_and_filled(arm, gone, filled);
+                }
+            }
+            Stmt::While(_, body) => moved_and_filled(body, gone, filled),
+            Stmt::Try(body, handler, last) => {
+                for block in [body, handler, last] {
+                    moved_and_filled(block, gone, filled);
+                }
+            }
+            Stmt::Move { from, .. } | Stmt::Send(from) => {
+                gone.insert(*from);
+            }
+            Stmt::Hand { into, from } => {
+                gone.insert(*from);
+                filled.insert(*into);
+            }
+            Stmt::Replace(var) => {
+                filled.insert(*var);
+            }
+            Stmt::Lean { name, .. } => {
+                filled.insert(*name);
+            }
+            Stmt::Call(helper, arguments) => {
+                let passes = HELPERS[*helper].1.iter().zip(arguments);
+                gone.extend(
+                    passes
+                        .filter(|(pass, _)| **pass == Pass::Take)
+                        .map(|(_, var)| *var),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The one right verdict, or `None` when there is not exactly one. With
+/// `repeats`, code that is right only because it leaves its loop has none.
+fn verdict(body: &[Stmt], repeats: bool) -> Option<Option<&'static str>> {
+    if repeats && breaks_at_once(body) {
         return None;
     }
     let found = diagnostics(body, true, false);
@@ -963,7 +1040,8 @@ fn verdict(body: &[Stmt]) -> Option<Option<&'static str>> {
         return None;
     }
     let code = found.first().copied();
-    if code != Some(MOVED) && moves_outer_owner(body, None) {
+    if code != Some(MOVED) && (repeats && moves_outer_owner(body, None) || moves_and_refills(body))
+    {
         return None;
     }
     return Some(code);
@@ -1170,7 +1248,7 @@ pub fn cases(seed: u64, count: usize, skip: Skip) -> Vec<RandomCase> {
         let length = 4 + writer.random.below(7);
         let mut body = vec![Stmt::New(owner)];
         body.extend(writer.block(&[owner], 0, length, false));
-        let Some(diagnostic) = verdict(&body) else {
+        let Some(diagnostic) = verdict(&body, skip.leave) else {
             continue;
         };
         let same = if diagnostic.is_none() {
@@ -1286,6 +1364,10 @@ pub fn corpus(document: &Json, dialect: &str, seed: u64, count: usize) -> Result
 mod tests {
     use super::*;
 
+    fn judged(body: &[Stmt]) -> Option<Option<&'static str>> {
+        return verdict(body, true);
+    }
+
     fn moved(into: Var, from: Var) -> Stmt {
         return Stmt::Move {
             into,
@@ -1307,13 +1389,13 @@ mod tests {
             Stmt::While(2, vec![Stmt::Replace(0)]),
             Stmt::Return(0),
         ]);
-        assert_eq!(verdict(&zero_runs), Some(Some(MOVED)));
+        assert_eq!(judged(&zero_runs), Some(Some(MOVED)));
         // while ... { set c0 <- new C(); set k <- k + c0.x; } return c1.x
         let used_inside = owner_moved_then(vec![
             Stmt::While(2, vec![Stmt::Replace(0), Stmt::Read(0)]),
             Stmt::Return(1),
         ]);
-        assert_eq!(verdict(&used_inside), Some(None));
+        assert_eq!(judged(&used_inside), Some(None));
     }
 
     #[test]
@@ -1326,7 +1408,7 @@ mod tests {
                 Stmt::Read(1),
             ],
         )];
-        assert_eq!(verdict(&body), Some(None));
+        assert_eq!(judged(&body), Some(None));
     }
 
     #[test]
@@ -1339,9 +1421,9 @@ mod tests {
             ];
         };
         let falls_through = program(vec![moved(1, 0)], Stmt::Read(0));
-        assert_eq!(verdict(&falls_through), Some(Some(MOVED)));
+        assert_eq!(judged(&falls_through), Some(Some(MOVED)));
         let leaves = program(vec![moved(1, 0), Stmt::Return(1)], Stmt::Read(0));
-        assert_eq!(verdict(&leaves), Some(None));
+        assert_eq!(judged(&leaves), Some(None));
     }
 
     #[test]
@@ -1352,7 +1434,7 @@ mod tests {
                 of: 0,
                 write,
             };
-            return verdict(&[Stmt::New(0), loan, method, Stmt::Read(1)]);
+            return judged(&[Stmt::New(0), loan, method, Stmt::Read(1)]);
         };
         let method = |on: Var, write: bool| Stmt::Method { on, write };
         assert_eq!(lent(false, method(0, false)), Some(None));
@@ -1373,22 +1455,31 @@ mod tests {
             loan.clone(),
             Stmt::If(1, vec![Stmt::Write(0)], vec![Stmt::Read(1)]),
         ];
-        assert_eq!(verdict(&per_branch), Some(None));
+        assert_eq!(judged(&per_branch), Some(None));
         let next_iteration = vec![
             Stmt::New(0),
             loan,
             Stmt::While(2, vec![Stmt::Read(1), Stmt::Write(0)]),
         ];
-        assert_eq!(verdict(&next_iteration), Some(Some(CONFLICT)));
+        assert_eq!(judged(&next_iteration), Some(Some(CONFLICT)));
     }
 
     #[test]
     fn open_questions_and_double_errors_are_thrown_away() {
         let eat = Stmt::Call(6, vec![0]);
         let move_then_break = vec![Stmt::New(0), Stmt::While(1, vec![eat.clone(), Stmt::Break])];
-        assert_eq!(verdict(&move_then_break), None);
+        assert_eq!(judged(&move_then_break), None);
+        assert_eq!(verdict(&move_then_break, false), Some(None));
+        let refill = vec![eat.clone(), Stmt::Replace(0)];
+        let refilled = vec![Stmt::New(0), Stmt::While(1, refill)];
+        assert_eq!(verdict(&refilled, false), None);
+        let used_after = [move_then_break.clone(), vec![Stmt::Read(0)]].concat();
+        assert_eq!(verdict(&used_after, false), Some(Some(MOVED)));
+        let inner = Stmt::While(2, vec![eat.clone(), Stmt::Break]);
+        let outer_repeats = vec![Stmt::New(0), Stmt::While(1, vec![inner])];
+        assert_eq!(verdict(&outer_repeats, false), Some(Some(MOVED)));
         let move_twice = vec![Stmt::New(0), Stmt::While(1, vec![eat.clone()])];
-        assert_eq!(verdict(&move_twice), Some(Some(MOVED)));
+        assert_eq!(judged(&move_twice), Some(Some(MOVED)));
         let both_errors = vec![
             Stmt::New(0),
             Stmt::Loan {
@@ -1400,7 +1491,7 @@ mod tests {
             Stmt::Read(0),
             Stmt::Read(1),
         ];
-        assert_eq!(verdict(&both_errors), None);
+        assert_eq!(judged(&both_errors), None);
     }
 
     #[test]
@@ -1410,14 +1501,14 @@ mod tests {
             let mut body = vec![Stmt::New(0), bind.clone()];
             body.extend(middle);
             body.push(Stmt::Read(1));
-            return verdict(&body);
+            return judged(&body);
         };
         assert_eq!(after(vec![Stmt::Read(0)]), Some(None));
         assert_eq!(after(vec![Stmt::Write(0)]), Some(Some(CONFLICT)));
         assert_eq!(after(vec![Stmt::Replace(1), Stmt::Write(0)]), Some(None));
         assert_eq!(after(vec![Stmt::Write(1)]), None, "a borrower is read-only");
         let owner = vec![Stmt::New(0), Stmt::New(1), lean.clone()];
-        let program = |rest: Vec<Stmt>| verdict(&[owner.clone(), rest].concat());
+        let program = |rest: Vec<Stmt>| judged(&[owner.clone(), rest].concat());
         assert_eq!(
             program(vec![Stmt::Write(0), Stmt::Read(1)]),
             Some(Some(CONFLICT))
@@ -1439,7 +1530,7 @@ mod tests {
     fn an_arrow_on_one_path_or_in_an_earlier_run_still_lends() {
         let lean = Stmt::Lean { name: 1, of: 0 };
         let start = vec![Stmt::New(0), Stmt::New(1)];
-        let program = |rest: Vec<Stmt>| verdict(&[start.clone(), rest].concat());
+        let program = |rest: Vec<Stmt>| judged(&[start.clone(), rest].concat());
         let one_arm = Stmt::If(1, vec![lean.clone()], vec![]);
         let write_then_read = vec![one_arm.clone(), Stmt::Write(0), Stmt::Read(1)];
         assert_eq!(program(write_then_read), Some(Some(CONFLICT)));
@@ -1458,7 +1549,7 @@ mod tests {
     fn a_hand_over_revives_one_variable_and_ends_the_other() {
         let hand = Stmt::Hand { into: 1, from: 0 };
         let start = vec![Stmt::New(0), Stmt::New(1), moved(2, 1), hand];
-        let program = |last: Stmt| verdict(&[start.clone(), vec![last]].concat());
+        let program = |last: Stmt| judged(&[start.clone(), vec![last]].concat());
         assert_eq!(program(Stmt::Read(1)), Some(None));
         assert_eq!(program(Stmt::Read(0)), Some(Some(MOVED)));
     }
@@ -1467,7 +1558,7 @@ mod tests {
     fn a_handler_sees_what_a_throwing_path_did() {
         let throw_after = |statement: Stmt| Stmt::If(1, vec![statement, Stmt::Throw], vec![]);
         let program = |body: Vec<Stmt>, handler: Vec<Stmt>, last: Stmt| {
-            return verdict(&[Stmt::New(0), Stmt::Try(body, handler, vec![]), last]);
+            return judged(&[Stmt::New(0), Stmt::Try(body, handler, vec![]), last]);
         };
         let moves = vec![throw_after(moved(1, 0))];
         let in_handler = program(moves.clone(), vec![Stmt::Read(0)], Stmt::Break);
@@ -1498,7 +1589,7 @@ mod tests {
     fn finally_sees_every_path_but_the_code_after_it_only_the_normal_one() {
         let program = |body: Vec<Stmt>, handler: Vec<Stmt>, last: Stmt, after: Stmt| {
             let attempt = Stmt::Try(body, handler, vec![last]);
-            return verdict(&[Stmt::New(0), Stmt::New(1), attempt, after]);
+            return judged(&[Stmt::New(0), Stmt::New(1), attempt, after]);
         };
         let leaving = |last: Stmt| vec![Stmt::If(1, vec![moved(2, 0), last], vec![])];
         let returns = || leaving(Stmt::Return(1));
@@ -1536,7 +1627,7 @@ mod tests {
         let inner = Stmt::Try(vec![moved(1, 0)], vec![Stmt::Replace(0)], vec![]);
         let body = vec![inner, Stmt::Replace(0)];
         let program = vec![Stmt::New(0), Stmt::Try(body, vec![], vec![]), Stmt::Read(0)];
-        assert_eq!(verdict(&program), None);
+        assert_eq!(judged(&program), None);
     }
 
     #[test]
@@ -1545,11 +1636,11 @@ mod tests {
             let branch = Stmt::If(1, vec![Stmt::Return(0)], vec![last]);
             return vec![Stmt::New(0), Stmt::While(1, vec![branch])];
         };
-        assert_eq!(verdict(&program(Stmt::Break)), None);
-        assert_eq!(verdict(&program(Stmt::Continue)), Some(None));
-        assert_eq!(verdict(&program(Stmt::Return(0))), Some(None));
+        assert_eq!(judged(&program(Stmt::Break)), None);
+        assert_eq!(judged(&program(Stmt::Continue)), Some(None));
+        assert_eq!(judged(&program(Stmt::Return(0))), Some(None));
         let sometimes = Stmt::If(1, vec![Stmt::Break], vec![]);
-        assert_eq!(verdict(&program(sometimes)), Some(None));
+        assert_eq!(judged(&program(sometimes)), Some(None));
     }
 
     #[test]
@@ -1565,7 +1656,7 @@ mod tests {
         ];
         for (name, expected) in names.iter().zip(expected) {
             let helper = HELPERS.iter().position(|(h, _)| h == name).unwrap();
-            assert_eq!(verdict(&call(helper)), Some(expected), "{name}");
+            assert_eq!(judged(&call(helper)), Some(expected), "{name}");
         }
     }
 }
