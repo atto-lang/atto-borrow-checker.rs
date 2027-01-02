@@ -11,6 +11,9 @@
     "raise_by": "  pub fnc raise_by(int n): int { self.x = self.x + n; return self.x; }",
     "sum": "  pub fnc sum(): int { return self.x + self.y; }"
   },
+  "classes": {
+    "Pair": "define class Pair as\n  pub let mut C first = new C();\n  pub let mut C second = new C();\n  pub let int n = 1;\n  pub fnc total(): int { return self.first.x + self.n; }\nend"
+  },
   "actor": {
     "source": [
       "define actor Sink as",
@@ -1356,6 +1359,56 @@
       "main": [
         "let mut C c = new C();",
         "return c.raise_by(look(<<lend c>>));"
+      ]
+    },
+    {
+      "id": "ok-method-argument-other-field",
+      "title": "A method writes one field and its arguments read others",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut Pair p = new Pair();",
+        "return p.first.raise_by(p.n) + p.first.raise_by(p.second.x);"
+      ]
+    },
+    {
+      "id": "ok-call-argument-other-field",
+      "title": "A call writes one field and reads another",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut Pair p = new Pair();",
+        "return mixed(<<lend_mut p.first>>, <<lend p.second>>) + p.total();"
+      ]
+    },
+    {
+      "id": "reject-method-argument-same-field",
+      "title": "An argument reads the field that the method writes",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut Pair p = new Pair();",
+        "return p.first.raise_by(p.first.x);"
+      ]
+    },
+    {
+      "id": "reject-method-argument-reads-whole",
+      "title": "An argument uses the object whose field the method writes",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut Pair p = new Pair();",
+        "return p.first.raise_by(p.total());"
+      ]
+    },
+    {
+      "id": "reject-call-argument-same-field",
+      "title": "A call writes and reads the same field",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut Pair p = new Pair();",
+        "return mixed(<<lend_mut p.first>>, <<lend p.first>>);"
       ]
     }
   ]
