@@ -23,7 +23,7 @@ on:
     inputs:
       compilers:
         description: JSON list of compilers
-        default: '["rs", "rs-nominal", "llvm", "llvm-actors", "java", "cranelift"]'
+        default: '["rs", "rs-nominal", "llvm", "llvm-actors", "java", "cranelift", "net"]'
         type: string
       ref:
         description: Compiler commit or branch
@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        compiler: ${{ fromJSON(inputs.compilers || '["rs", "rs-nominal", "llvm", "llvm-actors", "java", "cranelift"]') }}
+        compiler: ${{ fromJSON(inputs.compilers || '["rs", "rs-nominal", "llvm", "llvm-actors", "java", "cranelift", "net"]') }}
     steps:
       - name: Check out the checker and the programs
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -73,6 +73,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends llvm-19-dev cmake
+      - name: Install .NET
+        if: matrix.compiler == 'net'
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with: { dotnet-version: '10.0.x' }
       - name: Compare verdicts
         env:
           COMPILER: ${{ matrix.compiler }}

@@ -165,6 +165,42 @@
         "make": "fnc make(rebind C c): C { return c; }",
         "eat_and_look": "fnc eat_and_look(rebind C a, C b): int { return a.x + b.y; }"
       }
+    },
+    "net": {
+      "status": "atto-source.net with #1522, 2027-01-01",
+      "spell": {
+        "lend": "$1",
+        "lend_mut": "borrow! mut $1",
+        "take": "take! $1",
+        "loan": "val $1 = borrow! $2;",
+        "loan_mut": "val $1 = borrow! mut $2;",
+        "bind": "let mut C $1 <- $2;",
+        "mail": "mail.value",
+        "send": "sink.send(take! $1);"
+      },
+      "helpers": {
+        "look": "fnc look(C c): int { return c.x; }",
+        "both": "fnc both(C a, C b): int { return a.x + b.y; }",
+        "bump": "fnc bump(mut C c): int { c.x = c.x + 1; return c.x; }",
+        "mixed": "fnc mixed(mut C a, C b): int { a.x = b.y; return a.x; }",
+        "mixed_rev": "fnc mixed_rev(C a, mut C b): int { b.x = a.y; return b.x; }",
+        "two": "fnc two(mut C a, mut C b): int { a.x = b.y; return a.x; }",
+        "eat": "fnc eat(rebind C c): int { return c.x; }",
+        "make": "fnc make(rebind C c): C { return c; }",
+        "eat_and_look": "fnc eat_and_look(rebind C a, C b): int { return a.x + b.y; }"
+      },
+      "known": {
+        "ok-loan-ends-per-branch": "a named loan lasts until the end of its scope, not until its last use",
+        "ok-loan-inside-iteration": "a named loan lasts until the end of its scope, not until its last use",
+        "ok-write-loans-in-turn": "a named loan lasts until the end of its scope, not until its last use",
+        "ok-move-after-loan-in-branch": "a named loan lasts until the end of its scope, not until its last use",
+        "ok-mail-take-after-loan": "a named loan lasts until the end of its scope, not until its last use",
+        "ok-arrow-in-loop": "a loop may not give a variable from outside a new `<-` loan, even if nothing writes the lender"
+      },
+      "random_skip": {
+        "loan": "a named loan lasts until the end of its scope, not until its last use",
+        "arrow": "a loop may not give a variable from outside a new `<-` loan, even if nothing writes the lender"
+      }
     }
   },
   "cases": [
@@ -1127,6 +1163,20 @@
         "k = k + 1;",
         "done",
         "return k;"
+      ]
+    },
+    {
+      "id": "ok-arrow-in-loop",
+      "title": "A variable borrows another object in every iteration, and nothing is written",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C a = new C();",
+        "let mut C z = new C();",
+        "<<bind b z>>",
+        "let int k = 0;",
+        "while k < 2 do k = k + 1; set b <- a; done",
+        "return k + a.x + z.x;"
       ]
     }
   ]
