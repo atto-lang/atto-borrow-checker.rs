@@ -86,7 +86,7 @@ compiler is wrong, add a short version of it to `programs.json`.
 | `PASS` | no | Right verdict and code, and the exported graph gives the same answer |
 | `PASS_WITHOUT_GRAPH` | with `--require-graphs` | Right verdict and code, with no graph to confirm it |
 | `GAP` | no | The compiler has no spelling for an operation in this case |
-| `KNOWN_FAILURE` | no | Listed under `known` with a reason, and still wrong |
+| `KNOWN_FAILURE` | no | Listed under `known` with a reason, and still wrong, or refused with a diagnostic listed under `known_codes` |
 | `KNOWN_FAILURE_FIXED` | yes | Listed under `known` but right now, so remove the entry |
 | `WRONG_VERDICT`, `WRONG_CODE` | yes | The compiler gives another answer |
 | `GRAPH_DISAGREES` | yes | The compiler is right, but its exported graph says otherwise |
@@ -100,7 +100,7 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
-| java | 44 | 23 | 19 | 4 |
+| java | 37 | 48 | 0 | 5 |
 | llvm | 62 | 0 | 28 | 0 |
 | rs | 55 | 16 | 19 | 0 |
 | cranelift | 90 | 0 | 0 | 0 |
@@ -108,8 +108,8 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 | rs-nominal | 76 | 14 | 0 | 0 |
 | net | 15 | 70 | 0 | 5 |
 
-19 gaps are the cases in which an actor is sent an object. java refuses to let an
-actor use a class from its own file, and the C++ compiler has no general actors. java rejects 4 valid cases, listed under
+19 gaps are the cases in which an actor is sent an object. The C++ compiler has no general
+actors, and these programs are not written for `rs` yet. java rejects 5 valid cases, listed under
 `known`; no compiler accepts a program that must be rejected. 8 of the rs cases
 without a graph are rejected inside a loop body: the export stops at the error,
 and a graph that stops there cannot say whether the loop repeats.
@@ -122,7 +122,7 @@ Random programs, seed 1, 1,000 each:
 
 | Compiler | Right | Of those, confirmed by a graph | Left out |
 | --- | --- | --- | --- |
-| java | 1,000 | 74 | named loans, sends, mail |
+| java | 997, and 3 known refusals | 9 | named loans |
 | llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables, sends, mail |
 | rs | 1,000 | 275 | sends, mail |
 | cranelift | 1,000 | 959 | nothing |
@@ -163,6 +163,20 @@ The random programs have such loops too. The step of a `for` whose body always l
 the loop never runs. No rule says whether a compiler may still check it, so no random
 program has one. Nor does one move an outside object and give the variable a new value
 in the same loop.
+
+## Programs in two files
+
+On java and graal an actor may not use a class of its own file. If a dialect has a
+`library`, each program with an actor gets its class and helpers in
+`library/<case>.atto` and imports them. The report tool then needs `--link-imports`
+([atto-source.java#4462](https://github.com/atto-lang/atto-source.java/pull/4462),
+[atto-source.graal#166](https://github.com/atto-lang/atto-source.graal/pull/166)), and it
+has no graph for such a program.
+
+`known_codes` lists diagnostics of rules that only one compiler has. Refusing a program
+with one of them is a known failure. Accepting a program that must be rejected never is.
+java has one: in a function that may wait, no named loan may be live at the end of a
+loop round (`E_LOAN_SUSPEND`).
 
 ## Arrays of objects
 

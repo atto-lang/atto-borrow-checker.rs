@@ -49,8 +49,23 @@ pub struct Dialect {
     pub status: String,
     spell: BTreeMap<String, Option<String>>,
     helpers: BTreeMap<String, Option<String>>,
+    /// Set when an actor may not use a class of its own file.
+    library: Option<Library>,
     /// Cases this compiler is known to get wrong, with the reason.
     pub known: BTreeMap<String, String>,
+    /// Diagnostics of rules that only this compiler has, with the reason. It may
+    /// refuse any program with one of them, so that is not a new failure.
+    known_codes: BTreeMap<String, String>,
+}
+
+/// How a program with an actor imports its class and helpers from a second file.
+struct Library {
+    /// The line that imports the class; `$1` is the path of that file.
+    class: String,
+    /// The line that imports the helper `$1` from the file `$2`.
+    helper: String,
+    /// How the program then names the helper `$1`.
+    call: String,
 }
 
 pub struct Programs {
@@ -72,8 +87,18 @@ pub struct Programs {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rendered {
     Source(String),
+    /// A program in two files. The second one goes to [`library_path`].
+    Linked {
+        source: String,
+        library: String,
+    },
     /// The dialect cannot write this case; the text names what is missing.
     Gap(String),
+}
+
+/// Where a program in two files keeps the second one, relative to the first.
+pub fn library_path(id: &str) -> String {
+    return format!("library/{id}.atto");
 }
 
 fn wire(at: &str, message: impl Into<String>) -> WireError {
@@ -180,6 +205,16 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
         let status = d.str("status")?.to_string();
         let spell = table(d.req("spell")?, &at)?;
         let helpers = table(d.req("helpers")?, &at)?;
+        let mut library = None;
+        if let Some(value) = d.opt("library") {
+            let mut l = Fields::of(value, &at)?;
+            library = Some(Library {
+                class: l.str("class")?.to_string(),
+                helper: l.str("helper")?.to_string(),
+                call: l.str("call")?.to_string(),
+            });
+            l.finish()?;
+        }
         let mut known = BTreeMap::new();
         if let Some(value) = d.opt("known") {
             for (id, reason) in table(value, &at)? {
@@ -188,6 +223,13 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
                     return Err(wire(&at, format!("known failure of unknown case {id:?}")));
                 }
                 known.insert(id, reason);
+            }
+        }
+        let mut known_codes = BTreeMap::new();
+        if let Some(value) = d.opt("known_codes") {
+            for (code, reason) in table(value, &at)? {
+                let reason = reason.ok_or_else(|| wire(&at, "a known code needs a reason"))?;
+                known_codes.insert(code, reason);
             }
         }
         // Parts that random programs leave out, each with a reason.
@@ -210,7 +252,9 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
             status,
             spell,
             helpers,
+            library,
             known,
+            known_codes,
         };
         dialects.insert(name.clone(), dialect);
     }
@@ -246,6 +290,23 @@ fn calls(text: &str, helper: &str) -> bool {
         let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
         !before.is_some_and(word) && text[at + helper.len()..].starts_with('(')
     });
+}
+
+/// `text` with every call of `helper` written as `call`.
+fn rename_calls(text: &str, helper: &str, call: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(helper) {
+        let end = at + helper.len();
+        let before = rest[..at].bytes().next_back();
+        let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        out.push_str(&rest[..at]);
+        let whole = !before.is_some_and(word) && rest[end..].starts_with('(');
+        out.push_str(if whole { call } else { helper });
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    return out;
 }
 
 /// Is the body of this case the `receive` of an actor? It then names the mail.
@@ -303,6 +364,9 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
         body.push('\n');
     }
     let source = case.main.join("\n");
+    let sends = source.contains("<<send ");
+    let receives = receives(case);
+    let library = d.library.as_ref().filter(|_| sends || receives);
     let class_end = programs.prelude.len() - 1;
     let mut out = programs.prelude[..class_end].join("\n") + "\n";
     for (name, text) in &programs.methods {
@@ -313,8 +377,20 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
     }
     out.push_str(&programs.prelude[class_end]);
     out.push('\n');
+    let file = format!("./{}", library_path(&case.id));
+    let mut imports = String::new();
+    if let Some(library) = library {
+        imports = library.class.replace("$1", &file) + "\n";
+        out = format!("pub {out}");
+    }
     for (name, text) in &d.helpers {
         if calls(&source, name) {
+            if let Some(library) = library {
+                let line = library.helper.replace("$1", name).replace("$2", &file);
+                imports.push_str(&format!("{line}\n"));
+                body = rename_calls(&body, name, &library.call.replace("$1", name));
+                out.push_str("pub ");
+            }
             match text {
                 None => {
                     missing.insert(format!("{name}()"));
@@ -326,7 +402,7 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
             }
         }
     }
-    let sends = source.contains("<<send ");
+    let second = library.map(|_| std::mem::replace(&mut out, imports));
     if sends {
         out.push_str(&programs.actor.join("\n"));
         out.push('\n');
@@ -335,7 +411,6 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
         let missing: Vec<String> = missing.into_iter().collect();
         return Ok(Rendered::Gap(missing.join(", ")));
     }
-    let receives = receives(case);
     if receives {
         out.push_str(&programs.receive.join("\n"));
         out.push('\n');
@@ -354,7 +429,13 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
     } else {
         out.push_str("}\n");
     }
-    return Ok(Rendered::Source(out));
+    return Ok(match second {
+        None => Rendered::Source(out),
+        Some(library) => Rendered::Linked {
+            source: out,
+            library,
+        },
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -443,7 +524,8 @@ pub fn judge(
         if *commit.get_or_insert(&record.compiler_git_sha) != record.compiler_git_sha {
             return Err(wire(id, "report mixes compiler commits"));
         }
-        let Some(Rendered::Source(source)) = sources.get(id) else {
+        let Some(Rendered::Source(source) | Rendered::Linked { source, .. }) = sources.get(id)
+        else {
             return Err(wire(id, "not a program of this dialect"));
         };
         if let Ok(mir) = &record.mir {
@@ -469,15 +551,28 @@ pub fn judge(
             return Err(wire(id, format!("repeated function {:?}", record.function)));
         }
     }
-    let known = &programs.dialects[dialect].known;
+    let Dialect {
+        known, known_codes, ..
+    } = &programs.dialects[dialect];
     return Ok(programs
         .cases
         .iter()
         .map(|case| {
             let (mut outcome, mut detail) = match &sources[case.id.as_str()] {
                 Rendered::Gap(missing) => (Outcome::Gap, format!("no spelling for {missing}")),
-                Rendered::Source(_) => {
-                    judge_case(programs, case, by_case.get(case.id.as_str()), mode)
+                Rendered::Source(_) | Rendered::Linked { .. } => {
+                    let functions = by_case.get(case.id.as_str());
+                    let (outcome, detail) = judge_case(programs, case, functions, mode);
+                    let refusal = functions
+                        .into_iter()
+                        .flat_map(BTreeMap::values)
+                        .find_map(|record| known_codes.get(record.local.code.as_deref()?));
+                    match (outcome, refusal) {
+                        (Outcome::WrongVerdict | Outcome::WrongCode, Some(reason)) => {
+                            (Outcome::KnownFailure, format!("{reason} ({detail})"))
+                        }
+                        _ => (outcome, detail),
+                    }
                 }
             };
             if let Some(reason) = known.get(&case.id) {

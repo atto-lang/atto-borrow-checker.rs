@@ -27,7 +27,7 @@ fn corpus() -> Programs {
 fn source(programs: &Programs, dialect: &str, id: &str) -> String {
     let case = programs.cases.iter().find(|case| case.id == id).unwrap();
     match render(programs, dialect, case).unwrap() {
-        Rendered::Source(source) => return source,
+        Rendered::Source(source) | Rendered::Linked { source, .. } => return source,
         Rendered::Gap(missing) => panic!("{dialect} cannot write {id}: {missing}"),
     }
 }
@@ -122,7 +122,7 @@ fn the_corpus_is_balanced_and_names_real_compilers() {
     // The cases in which an actor is sent an object. The C++ compiler also refuses every
     // `susp` declaration (8 cases), and has no `<-` (1 case).
     for (dialect, count) in [
-        ("java", 19),
+        ("java", 0),
         ("llvm", 28),
         ("rs", 19),
         ("cranelift", 0),
@@ -143,7 +143,12 @@ fn rendering_spells_operations_and_includes_only_the_helpers_in_use() {
     assert!(rs.contains("val w = borrow! mut c;"));
     for dialect in programs.dialects.keys() {
         for case in &programs.cases {
-            if let Rendered::Source(text) = render(&programs, dialect, case).unwrap() {
+            let texts = match render(&programs, dialect, case).unwrap() {
+                Rendered::Source(text) => vec![text],
+                Rendered::Linked { source, library } => vec![source, library],
+                Rendered::Gap(_) => vec![],
+            };
+            for text in texts {
                 assert!(!text.contains("<<") && !text.contains('$'), "{text}");
             }
         }
@@ -330,12 +335,10 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
         assert!(uses("break;") && uses("continue;") && uses("for (let int n"));
         let arrows = dialect != "llvm";
         assert_eq!(uses("set c") && uses("<<bind "), arrows);
-        assert_eq!(uses("<<send "), dialect == "cranelift");
-        assert_eq!(uses("<<send mail>>"), dialect == "cranelift");
-        assert_eq!(
-            uses("let mut C c0 = <<take mail>>;"),
-            dialect == "cranelift"
-        );
+        let sends = ["java", "cranelift"].contains(&dialect);
+        assert_eq!(uses("<<send "), sends);
+        assert_eq!(uses("<<send mail>>"), sends);
+        assert_eq!(uses("let mut C c0 = <<take mail>>;"), sends);
         for text in ["throw ", "try {", "} finally {"] {
             assert_eq!(uses(text), dialect != "llvm", "{text}");
         }
@@ -358,7 +361,7 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
         }
         for case in &programs.cases {
             let text = render(&programs, dialect, case).unwrap();
-            assert!(matches!(text, Rendered::Source(_)), "{}", case.id);
+            assert!(!matches!(text, Rendered::Gap(_)), "{}", case.id);
         }
     }
     assert!(random("rs", 1, 0).is_err());
@@ -372,7 +375,7 @@ fn a_program_contains_only_the_methods_it_calls() {
     let programs = decode(&parse_json(&value).unwrap()).unwrap();
     let text = |index: usize| match render(&programs, "rs", &programs.cases[index]).unwrap() {
         Rendered::Source(text) => text,
-        Rendered::Gap(gap) => panic!("{gap}"),
+        other => panic!("{other:?}"),
     };
     assert!(text(0).contains("  pub fnc sum(): int { return self.x + self.y; }\nend\n"));
     assert!(!text(0).contains("grow"));
@@ -394,4 +397,47 @@ fn random_skip_names_known_parts_and_gives_a_reason() {
     assert!(with("\"why\""));
     assert!(!with("null"));
     assert!(!with("\"why\", \"lend\": \"why\""));
+}
+
+/// Java and Graal do not let an actor use a class of its own file.
+#[test]
+fn a_java_program_with_an_actor_has_its_class_in_a_second_file() {
+    let programs = corpus();
+    let case = |id: &str| programs.cases.iter().find(|case| case.id == id).unwrap();
+    let id = "reject-mail-taken-twice";
+    let Rendered::Linked { source, library } = render(&programs, "java", case(id)).unwrap() else {
+        panic!("one file");
+    };
+    assert!(source.starts_with(&format!("import class C from \"./library/{id}.atto\";\n")));
+    assert!(
+        source.contains("import fnc eat from ")
+            && source.contains("imports::eat(take! mail.value)")
+    );
+    assert!(source.contains("define actor Worker as") && !source.contains("define class"));
+    assert!(library.starts_with("pub define class C as\n") && library.contains("\npub fnc eat("));
+    assert!(!library.contains("actor") && !library.contains("main"));
+    // The same case is one file elsewhere, and so is a Java program without an actor.
+    for (dialect, id) in [("cranelift", id), ("java", "reject-read-after-move")] {
+        let text = render(&programs, dialect, case(id)).unwrap();
+        assert!(matches!(text, Rendered::Source(_)), "{dialect} {id}");
+    }
+}
+
+/// A rule that only one compiler has may refuse a program, but never excuses
+/// an accepted one or another diagnostic.
+#[test]
+fn a_known_code_excuses_only_a_refusal_with_that_code() {
+    let programs = corpus();
+    let outcome = |id: &str, code: Option<&str>| {
+        return outcomes(&programs, &[record(id, "main", code, None)])[id];
+    };
+    let (ok, reject) = ("ok-shared-twice", "reject-read-after-move");
+    assert_eq!(outcome(ok, Some("E_LOAN_SUSPEND")), Outcome::KnownFailure);
+    assert_eq!(
+        outcome(reject, Some("E_LOAN_SUSPEND")),
+        Outcome::KnownFailure
+    );
+    assert_eq!(outcome(ok, Some("E_MOVED")), Outcome::WrongVerdict);
+    assert_eq!(outcome(reject, None), Outcome::WrongVerdict);
+    assert_eq!(outcome(ok, None), Outcome::PassWithoutGraph);
 }

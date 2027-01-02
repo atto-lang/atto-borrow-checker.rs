@@ -134,7 +134,7 @@ compare() {
     "$tool" --emit-borrow-report "$dir"/programs/*.atto --out "$dir/report.jsonl" --compiler-git-sha "$sha"
     ;;
   java | graal)
-    java -cp "$tool" dev.oreslang.types.BorrowReportCli \
+    java -cp "$tool" dev.oreslang.types.BorrowReportCli --link-imports \
       --emit-borrow-report "$dir"/programs/*.atto --out "$dir/report.jsonl" --compiler-git-sha "$sha"
     ;;
   esac
