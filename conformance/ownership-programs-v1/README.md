@@ -176,8 +176,9 @@ An array of numbers or strings is not covered. Its elements are copied, and the 
 not say whether the body may change such an array.
 
 These programs need [atto-source.java#4430](https://github.com/atto-lang/atto-source.java/pull/4430)
-and the same change in atto-source.graal. Before it, both accepted 5 of 1,000 programs that
-changed an array during its loop. `llvm` and `rs` leave arrays out.
+and [atto-source.graal#154](https://github.com/atto-lang/atto-source.graal/pull/154), or newer.
+Before those, both accepted 5 of 1,000 programs that changed an array during its loop.
+`llvm` and `rs` leave arrays out.
 
 ## Change it
 
