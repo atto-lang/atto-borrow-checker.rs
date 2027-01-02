@@ -93,7 +93,7 @@ fn outcomes(programs: &Programs, records: &[BackendRecord]) -> BTreeMap<String, 
 #[test]
 fn the_corpus_is_balanced_and_names_real_compilers() {
     let programs = corpus();
-    assert!(programs.cases.len() >= 82, "corpus shrank");
+    assert!(programs.cases.len() >= 90, "corpus shrank");
     let rejects = programs
         .cases
         .iter()
@@ -119,10 +119,11 @@ fn the_corpus_is_balanced_and_names_real_compilers() {
             .filter(|case| matches!(render(&programs, dialect, case), Ok(Rendered::Gap(_))))
             .count()
     };
-    // The cases in which an actor is sent an object, and for llvm one that borrows with `<-`.
+    // The cases in which an actor is sent an object. The C++ compiler also refuses every
+    // `susp` declaration (8 cases), and has no `<-` (1 case).
     for (dialect, count) in [
         ("java", 19),
-        ("llvm", 20),
+        ("llvm", 28),
         ("rs", 19),
         ("cranelift", 0),
         ("net", 0),

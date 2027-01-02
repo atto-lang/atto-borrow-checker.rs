@@ -1,7 +1,7 @@
 # Shared ownership programs
 
-82 small programs that ask every Atto compiler the same ownership questions:
-40 valid ones and 42 that must be rejected. Each case has one expected verdict.
+90 small programs that ask every Atto compiler the same ownership questions:
+44 valid ones and 46 that must be rejected. Each case has one expected verdict.
 The body of `main`, or of an actor's `receive`, is written once, with placeholders for the operations that
 compilers still spell differently:
 
@@ -99,20 +99,23 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
-| java | 45 | 14 | 19 | 4 |
-| llvm | 62 | 0 | 20 | 0 |
-| rs | 55 | 8 | 19 | 0 |
-| cranelift | 82 | 0 | 0 | 0 |
-| llvm-actors | 82 | 0 | 0 | 0 |
-| rs-nominal | 68 | 14 | 0 | 0 |
-| net | 14 | 62 | 0 | 6 |
+| java | 44 | 23 | 19 | 4 |
+| llvm | 62 | 0 | 28 | 0 |
+| rs | 55 | 16 | 19 | 0 |
+| cranelift | 90 | 0 | 0 | 0 |
+| llvm-actors | 90 | 0 | 0 | 0 |
+| rs-nominal | 76 | 14 | 0 | 0 |
+| net | 14 | 70 | 0 | 6 |
 
-The 19 gaps are the cases in which an actor is sent an object; the twentieth of llvm
-is a case with `<-`, which the C++ compiler does not have. java refuses to let an
+19 gaps are the cases in which an actor is sent an object. java refuses to let an
 actor use a class from its own file, and the C++ compiler has no general actors. java rejects 4 valid cases, listed under
-`known`; no compiler accepts a program that must be rejected. The 8 rs cases
+`known`; no compiler accepts a program that must be rejected. 8 of the rs cases
 without a graph are rejected inside a loop body: the export stops at the error,
 and a graph that stops there cannot say whether the loop repeats.
+
+The 8 cases named `*-suspend-*` wait with `await` while a value is owned or lent. rs
+and java export no graph for a function that waits. The C++ compiler refuses every
+`susp` declaration, so these are gaps, and so is `ok-arrow-in-loop`, because it has no `<-`.
 
 Random programs, seed 1, 1,000 each:
 
@@ -121,8 +124,8 @@ Random programs, seed 1, 1,000 each:
 | java | 1,000 | 74 | named loans, sends, mail |
 | llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables, sends, mail |
 | rs | 1,000 | 275 | sends, mail |
-| cranelift | 1,000 | 625 | nothing |
-| llvm-actors | 1,000 | 380 | nothing |
+| cranelift | 1,000 | 959 | nothing |
+| llvm-actors | 1,000 | 625 | nothing |
 | rs-nominal | 1,000 | 380 | nothing |
 | net | 1,000 | 0 | named loans, arrows |
 
