@@ -382,8 +382,8 @@ impl Writer {
     }
 
     /// A `try` that gives a number, or an owner for a new variable.
-    fn tried(&mut self, scope: &mut Vec<Var>, owner: Var) -> Stmt {
-        let into = (self.random.below(2) == 0).then(|| self.declare(Kind::Owner));
+    fn tried(&mut self, scope: &mut Vec<Var>, owner: Var, number: bool) -> Stmt {
+        let into = (!number && self.random.below(2) == 0).then(|| self.declare(Kind::Owner));
         // Plain statements only. No `return` or `throw` may end a block here,
         // because the value comes after it.
         let inner = std::mem::replace(&mut self.in_last, true);
@@ -406,10 +406,47 @@ impl Writer {
         return Stmt::Tried { into, parts };
     }
 
-    /// Up to two statements that hold no others.
+    /// A `try` that gives a number while the call around it borrows `of`. Most
+    /// of them also do something with `of`.
+    fn tried_beside(&mut self, scope: &mut Vec<Var>, owner: Var, of: Var) -> Stmt {
+        let mut tried = self.tried(scope, owner, true);
+        let Stmt::Tried { parts, .. } = &mut tried else {
+            unreachable!("a `try` value");
+        };
+        let Stmt::Try(body, handler, _) = &mut parts[0] else {
+            unreachable!("one `try`");
+        };
+        let change = match self.random.below(6) {
+            0 | 1 if !self.skip.replace => Stmt::Replace(of),
+            2 => Stmt::Write(of),
+            3 => Stmt::Move {
+                into: self.declare(Kind::Owner),
+                from: of,
+                call: false,
+            },
+            4 => Stmt::Read(of),
+            _ => return tried,
+        };
+        match self.random.below(3) {
+            0 => handler.insert(0, change),
+            _ => body.insert(0, change),
+        }
+        return tried;
+    }
+
+    /// Up to three statements that hold no others. Arrows are more frequent than
+    /// elsewhere, as a loan may start here and be used after the value.
     fn plain(&mut self, scope: &[Var]) -> Vec<Stmt> {
+        let mut out = Vec::new();
+        let mut scope = scope.to_vec();
+        if !self.skip.arrow && self.random.below(3) == 0 {
+            if let Some(owner) = self.pick(&scope, |kind| kind == Kind::Owner) {
+                out.push(self.arrow(&mut scope, owner));
+            }
+        }
         let length = self.random.below(3);
-        return self.block(scope, 3, length, false);
+        out.extend(self.block(&scope, 3, length, false));
+        return out;
     }
 
     /// What gives the value at the end of `block`. It may use an owner that the
@@ -453,7 +490,10 @@ impl Writer {
             .unwrap_or(owner);
         let write = self.random.below(3) == 0;
         let bound = self.random.below(3) != 0;
-        let choice = self.value(scope, owner, true);
+        let choice = match !self.skip.try_value && self.random.below(3) == 0 {
+            true => self.tried_beside(scope, owner, of),
+            false => self.value(scope, owner, true),
+        };
         let name = self.declare(if write {
             Kind::WriteLoan
         } else {
@@ -600,7 +640,7 @@ impl Writer {
                 continue;
             }
             if !self.skip.try_value && depth < 3 && self.random.below(10) == 0 {
-                let statement = self.tried(&mut scope, owner);
+                let statement = self.tried(&mut scope, owner, false);
                 out.push(statement);
                 continue;
             }
@@ -1466,20 +1506,24 @@ fn choice(limit: Option<u64>, arms: &[String]) -> String {
     return format!("if k > {limit} then {} fi", arms.join(" else "));
 }
 
-fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out: &mut Vec<String>) {
-    let name = |var: &Var| match kinds[*var] {
-        Kind::Owner if *var == 0 && first == First::InMail => "mail".to_string(),
+fn name_of(var: Var, kinds: &[Kind], first: First) -> String {
+    return match kinds[var] {
+        Kind::Owner if var == 0 && first == First::InMail => "mail".to_string(),
         Kind::Owner => format!("c{var}"),
         Kind::List => format!("xs{var}"),
         Kind::ReadLoan => format!("v{var}"),
         Kind::WriteLoan => format!("w{var}"),
     };
+}
+
+/// What a statement adds to the number, or puts into its new variable.
+fn value_of(statement: &Stmt, kinds: &[Kind], first: First) -> String {
+    let name = |var: &Var| name_of(*var, kinds, first);
     let field = |var: &Var| match name(var).as_str() {
         "mail" => "<<mail>>.x".to_string(),
         name => format!("{name}.x"),
     };
-    // What a statement adds to the number, or puts into its new variable.
-    let value = |statement: &Stmt| match statement {
+    return match statement {
         Stmt::Move { from, call, .. } => {
             let (open, close) = if *call { ("make(", ")") } else { ("", "") };
             format!("{open}<<take {}>>{close}", name(from))
@@ -1506,6 +1550,38 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
         }
         _ => "new C()".to_string(),
     };
+}
+
+/// The lines of a `try … end`. The first one is not indented.
+fn tried(parts: &[Stmt], kinds: &[Kind], first: First, indent: usize) -> Vec<String> {
+    let [Stmt::Try(body, handler, last)] = parts else {
+        unreachable!("one `try`");
+    };
+    let pad = "  ".repeat(indent);
+    let mut out = vec!["try".to_string()];
+    for (index, block) in [body, handler].into_iter().enumerate() {
+        if index == 1 {
+            out.push(format!("{pad}catch (Error e{indent})"));
+        }
+        let (given, before) = block.split_last().expect("a value");
+        write_block(before, kinds, first, indent + 1, &mut out);
+        out.push(format!("{pad}  {}", value_of(given, kinds, first)));
+    }
+    if !last.is_empty() {
+        out.push(format!("{pad}finally"));
+        write_block(last, kinds, first, indent + 1, &mut out);
+    }
+    out.push(format!("{pad}end"));
+    return out;
+}
+
+fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out: &mut Vec<String>) {
+    let name = |var: &Var| name_of(*var, kinds, first);
+    let field = |var: &Var| match name(var).as_str() {
+        "mail" => "<<mail>>.x".to_string(),
+        name => format!("{name}.x"),
+    };
+    let value = |statement: &Stmt| value_of(statement, kinds, first);
     let pad = "  ".repeat(indent);
     for statement in block {
         let text = match statement {
@@ -1530,22 +1606,31 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
                 format!("set k <- {};", value(statement))
             }
             Stmt::Beside { parts, bound } => {
-                let [Stmt::Loan { of, write, .. }, Stmt::Value { limit, arms, .. }, _] = &parts[..]
-                else {
-                    unreachable!("a call with a loan and a choice");
+                let [Stmt::Loan { of, write, .. }, argument, _] = &parts[..] else {
+                    unreachable!("a call with a loan and another argument");
                 };
-                let arms: Vec<String> = arms
-                    .iter()
-                    .map(|arm| match *bound && limit.is_some() {
-                        true => format!("val int j = 1; {} + j", value(&arm[0])),
-                        false => value(&arm[0]),
-                    })
-                    .collect();
+                let chosen = match argument {
+                    Stmt::Value { limit, arms, .. } => {
+                        let arms: Vec<String> = arms
+                            .iter()
+                            .map(|arm| match *bound && limit.is_some() {
+                                true => format!("val int j = 1; {} + j", value(&arm[0])),
+                                false => value(&arm[0]),
+                            })
+                            .collect();
+                        choice(*limit, &arms)
+                    }
+                    Stmt::Tried { parts, .. } => {
+                        let lines = tried(parts, kinds, first, 0);
+                        let lines: Vec<&str> = lines.iter().map(|line| line.trim()).collect();
+                        lines.join(" ")
+                    }
+                    _ => unreachable!("an argument that gives a number"),
+                };
                 let (helper, operation) = match write {
                     true => ("beside_mut", "lend_mut"),
                     false => ("beside", "lend"),
                 };
-                let chosen = choice(*limit, &arms);
                 format!(
                     "set k <- k + {helper}(<<{operation} {}>>, {chosen});",
                     name(of)
@@ -1645,26 +1730,15 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
                 "}".to_string()
             }
             Stmt::Tried { into, parts } => {
-                let [Stmt::Try(body, handler, last)] = &parts[..] else {
-                    unreachable!("one `try`");
-                };
+                let mut lines = tried(parts, kinds, first, indent).into_iter();
+                let start = lines.next().unwrap_or_default();
                 out.push(match into {
-                    Some(into) => format!("{pad}let mut C {} = try", name(into)),
-                    None => format!("{pad}set k <- try"),
+                    Some(into) => format!("{pad}let mut C {} = {start}", name(into)),
+                    None => format!("{pad}set k <- {start}"),
                 });
-                for (index, block) in [body, handler].into_iter().enumerate() {
-                    if index == 1 {
-                        out.push(format!("{pad}catch (Error e{indent})"));
-                    }
-                    let (given, before) = block.split_last().expect("a value");
-                    write_block(before, kinds, first, indent + 1, out);
-                    out.push(format!("{pad}  {}", value(given)));
-                }
-                if !last.is_empty() {
-                    out.push(format!("{pad}finally"));
-                    write_block(last, kinds, first, indent + 1, out);
-                }
-                "end;".to_string()
+                out.extend(lines);
+                let end = out.pop().unwrap_or_default();
+                format!("{};", end.trim_start())
             }
             Stmt::Throw => "throw new Error(\"stop\");".to_string(),
             Stmt::Break => "break;".to_string(),

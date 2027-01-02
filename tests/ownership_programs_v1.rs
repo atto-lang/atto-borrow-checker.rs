@@ -354,9 +354,11 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
         }
         for line in programs.cases.iter().flat_map(|case| &case.main) {
             // atto-spec chapter 27: an arm of a value `if` is pure.
-            let arms = line.split_once("if k > ").map_or("", |(_, rest)| rest);
-            let value = arms.contains(" then ");
-            assert!(!value || !arms.contains("lend_mut"), "{line}");
+            for start in line.split("if k > ").skip(1) {
+                let arms = start.split_once(" fi").map_or("", |(arms, _)| arms);
+                let value = arms.contains(" then ");
+                assert!(!value || !arms.contains("lend_mut"), "{line}");
+            }
         }
         for case in &programs.cases {
             let text = render(&programs, dialect, case).unwrap();
