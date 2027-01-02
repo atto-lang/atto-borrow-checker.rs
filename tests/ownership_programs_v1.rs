@@ -327,7 +327,7 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
                 .any(|case| case.main.iter().any(|line| line.trim().starts_with(text)))
         };
         // What `random_skip` lists for the dialect, and nothing else, is absent.
-        assert!(uses("break;") && uses("continue;"));
+        assert!(uses("break;") && uses("continue;") && uses("for (let int n"));
         let arrows = dialect != "llvm";
         assert_eq!(uses("set c") && uses("<<bind "), arrows);
         assert_eq!(uses("<<send "), dialect == "cranelift");

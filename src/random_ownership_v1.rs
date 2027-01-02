@@ -60,14 +60,16 @@ pub struct Skip {
     /// An `if` or `match` that is one argument of a call, beside an object that
     /// the call borrows.
     pub beside: bool,
+    /// `for` loops.
+    pub for_: bool,
     /// Code that is right only because it always leaves the loop it is in.
     pub leave: bool,
 }
 
 impl Skip {
-    pub const NAMES: [&'static str; 11] = [
-        "arrow", "beside", "jump", "leave", "loan", "mail", "match", "replace", "send", "try",
-        "value",
+    pub const NAMES: [&'static str; 12] = [
+        "arrow", "beside", "for", "jump", "leave", "loan", "mail", "match", "replace", "send",
+        "try", "value",
     ];
 
     pub fn of<'a>(names: impl Iterator<Item = &'a str>) -> Result<Skip, String> {
@@ -76,6 +78,7 @@ impl Skip {
             match name {
                 "arrow" => skip.arrow = true,
                 "beside" => skip.beside = true,
+                "for" => skip.for_ = true,
                 "loan" => skip.loan = true,
                 "mail" => skip.mail = true,
                 "jump" => skip.jump = true,
@@ -181,6 +184,9 @@ enum Stmt {
         bound: bool,
     },
     While(Var, Vec<Stmt>),
+    /// A `for` with a counter. Its step, which the first block holds, runs after
+    /// the body and after `continue`, and may use what is outside the loop.
+    For(Var, Vec<Stmt>, Vec<Stmt>),
     /// `try`, its `catch` block and its `finally` block. An empty last block
     /// means that there is no `finally`.
     Try(Vec<Stmt>, Vec<Stmt>, Vec<Stmt>),
@@ -487,7 +493,10 @@ impl Writer {
                     let counter = self.declare(Kind::Owner);
                     let length = 1 + self.random.below(4);
                     let body = self.block(&scope, depth + 1, length, true);
-                    out.push(Stmt::While(counter, body));
+                    out.push(match !self.skip.for_ && self.random.below(3) == 0 {
+                        true => Stmt::For(counter, vec![Stmt::Read(any)], body),
+                        false => Stmt::While(counter, body),
+                    });
                 }
                 87..=96 if in_loop && !self.skip.jump => {
                     out.push(if self.random.below(2) == 0 {
@@ -622,6 +631,24 @@ impl<'a> Graph<'a> {
                     }
                     at = exit;
                 }
+                Stmt::For(_, step, body) => {
+                    let test = self.add(None, &[at]);
+                    let exit = self.add(None, &[test]);
+                    let after = self.add(None, &[]);
+                    declared(body, &mut self.nodes[after].ended);
+                    declared(body, &mut self.nodes[exit].ended);
+                    let inner = Exits {
+                        around: Some((after, exit)),
+                        ..exits
+                    };
+                    if let Some(end) = self.block(body, test, inner) {
+                        self.nodes[end].next.push(after);
+                    }
+                    if let Some(end) = self.block(step, after, exits) {
+                        self.nodes[end].next.push(test);
+                    }
+                    at = exit;
+                }
                 Stmt::Try(body, handler, last) => {
                     // `finally` runs on three kinds of path, and each has its
                     // own copy here: an error, a `return`, and the normal end.
@@ -700,7 +727,9 @@ fn declared(block: &[Stmt], out: &mut Vec<Var>) {
             }
             Stmt::Match(arms) => arms.iter().for_each(|arm| declared(arm, out)),
             Stmt::Value { into, .. } => out.extend(into),
-            Stmt::While(_, body) | Stmt::Beside { parts: body, .. } => declared(body, out),
+            Stmt::While(_, body) | Stmt::For(_, _, body) | Stmt::Beside { parts: body, .. } => {
+                declared(body, out)
+            }
             Stmt::Try(body, handler, last) => {
                 declared(body, out);
                 declared(handler, out);
@@ -921,6 +950,7 @@ fn step(
         | Stmt::Value { .. }
         | Stmt::Beside { .. }
         | Stmt::While(..)
+        | Stmt::For(..)
         | Stmt::Try(..)
         | Stmt::Throw
         | Stmt::Break
@@ -942,7 +972,9 @@ fn moves_outer_owner(block: &[Stmt], first_inner: Option<Var>) -> bool {
         }
         Stmt::Beside { parts, .. } => moves_outer_owner(parts, first_inner),
         // Variables are numbered in order, so those after the counter are inner.
-        Stmt::While(counter, body) => moves_outer_owner(body, Some(*counter)),
+        Stmt::While(counter, body) | Stmt::For(counter, _, body) => {
+            moves_outer_owner(body, Some(*counter))
+        }
         Stmt::Try(body, handler, last) => [body, handler, last]
             .iter()
             .any(|block| moves_outer_owner(block, first_inner)),
@@ -961,20 +993,35 @@ fn moves_outer_owner(block: &[Stmt], first_inner: Option<Var>) -> bool {
 /// Does the block hold a loop that can only end in its first run, by `break` on
 /// some path?
 fn breaks_at_once(block: &[Stmt]) -> bool {
+    return has_loop(block, &|body, _| {
+        runs_once(body) && jumps(body, &|jump| matches!(jump, Stmt::Break))
+    });
+}
+
+/// Does the block hold a `for` whose step never runs? A compiler may check the
+/// step all the same, so such a program has no settled answer.
+fn has_dead_step(block: &[Stmt]) -> bool {
+    return has_loop(block, &|body, has_step| has_step && runs_once(body));
+}
+
+/// Does the block hold a loop that fits? `fits` gets its body, and whether it
+/// has a step.
+fn has_loop(block: &[Stmt], fits: &dyn Fn(&[Stmt], bool) -> bool) -> bool {
     return block.iter().any(|statement| match statement {
-        Stmt::If(_, yes, no) => breaks_at_once(yes) || breaks_at_once(no),
+        Stmt::If(_, yes, no) => has_loop(yes, fits) || has_loop(no, fits),
         Stmt::Try(body, handler, last) => [body, handler, last]
             .iter()
-            .any(|block| breaks_at_once(block)),
-        Stmt::Match(arms) => arms.iter().any(|arm| breaks_at_once(arm)),
-        Stmt::While(_, body) => {
-            breaks_at_once(body)
-                || (leaves(body)
-                    && jumps(body, &|jump| matches!(jump, Stmt::Break))
-                    && !jumps(body, &|jump| matches!(jump, Stmt::Continue)))
-        }
+            .any(|block| has_loop(block, fits)),
+        Stmt::Match(arms) => arms.iter().any(|arm| has_loop(arm, fits)),
+        Stmt::While(_, body) => has_loop(body, fits) || fits(body, false),
+        Stmt::For(_, _, body) => has_loop(body, fits) || fits(body, true),
         _ => false,
     });
+}
+
+/// Does every path through a loop body leave the loop?
+fn runs_once(body: &[Stmt]) -> bool {
+    return leaves(body) && !jumps(body, &|jump| matches!(jump, Stmt::Continue));
 }
 
 /// Does the block hold such a statement for its own loop?
@@ -1000,7 +1047,7 @@ fn moves_and_refills(block: &[Stmt]) -> bool {
         Stmt::Try(body, handler, last) => [body, handler, last]
             .iter()
             .any(|block| moves_and_refills(block)),
-        Stmt::While(counter, body) => {
+        Stmt::While(counter, body) | Stmt::For(counter, _, body) => {
             let (mut gone, mut filled) = (BTreeSet::new(), BTreeSet::new());
             moved_and_filled(body, &mut gone, &mut filled);
             moves_and_refills(body) || gone.intersection(&filled).any(|var| var < counter)
@@ -1028,7 +1075,7 @@ fn moved_and_filled(block: &[Stmt], gone: &mut BTreeSet<Var>, filled: &mut BTree
                     moved_and_filled(arm, gone, filled);
                 }
             }
-            Stmt::While(_, body) | Stmt::Beside { parts: body, .. } => {
+            Stmt::While(_, body) | Stmt::For(_, _, body) | Stmt::Beside { parts: body, .. } => {
                 moved_and_filled(body, gone, filled);
             }
             Stmt::Try(body, handler, last) => {
@@ -1065,7 +1112,7 @@ fn moved_and_filled(block: &[Stmt], gone: &mut BTreeSet<Var>, filled: &mut BTree
 /// The one right verdict, or `None` when there is not exactly one. With
 /// `repeats`, code that is right only because it leaves its loop has none.
 fn verdict(body: &[Stmt], repeats: bool) -> Option<Option<&'static str>> {
-    if repeats && breaks_at_once(body) {
+    if has_dead_step(body) || repeats && breaks_at_once(body) {
         return None;
     }
     let found = diagnostics(body, true, false);
@@ -1108,7 +1155,9 @@ fn can_stay_in_mail(block: &[Stmt]) -> bool {
         Stmt::Match(arms) | Stmt::Value { arms, .. } => {
             arms.iter().all(|arm| can_stay_in_mail(arm))
         }
-        Stmt::While(_, body) | Stmt::Beside { parts: body, .. } => can_stay_in_mail(body),
+        Stmt::While(_, body) | Stmt::For(_, _, body) | Stmt::Beside { parts: body, .. } => {
+            can_stay_in_mail(body)
+        }
         Stmt::Try(body, handler, last) => [body, handler, last].iter().all(|b| can_stay_in_mail(b)),
         Stmt::Write(var) | Stmt::Replace(var) => *var != 0,
         Stmt::Method { on, .. } => *on != 0,
@@ -1267,6 +1316,15 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
                 out.push(format!("{pad}  set n{counter} <- n{counter} + 1;"));
                 write_block(body, kinds, first, indent + 1, out);
                 "done".to_string()
+            }
+            Stmt::For(counter, step, body) => {
+                let n = format!("n{counter}");
+                let step = format!("{n} + 1 + ({}) * 0", value(&step[0]));
+                out.push(format!(
+                    "{pad}for (let int {n} = 0; {n} < 2; set {n} <- {step}) {{"
+                ));
+                write_block(body, kinds, first, indent + 1, out);
+                "}".to_string()
             }
             Stmt::Try(body, handler, last) => {
                 out.push(format!("{pad}try {{"));

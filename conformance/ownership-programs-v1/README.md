@@ -70,7 +70,8 @@ can pass a `catch`.
 
 A dialect lists parts that its compiler does not support yet under
 `random_skip`, each with a reason: `arrow`, `beside` (a call that lends an object and whose next
-argument is an `if` or `match` that may use the same object), `loan`, `jump` (`break` and `continue`), `leave` (a
+argument is an `if` or `match` that may use the same object), `for` (loops with a step that reads
+an object), `loan`, `jump` (`break` and `continue`), `leave` (a
 loop that always ends with `break` in its first run, or that moves an outer object and then
 leaves; a compiler that assumes every loop can repeat rejects safe ones), `mail` (received objects),
 `match`, `replace` (a new value for a variable), `send`, `try` or `value` (`if` and `match` that give a value).
@@ -157,6 +158,11 @@ ruling of 1 January 2027, written down in
 count, and `break` ends only its own loop. After the loop the object counts as moved
 if any way out moved it. The cases are `ok-move-then-*`, `reject-move-then-*` and
 `reject-use-after-move-then-break`.
+
+The random programs have such loops too. The step of a `for` whose body always leaves
+the loop never runs. No rule says whether a compiler may still check it, so no random
+program has one. Nor does one move an outside object and give the variable a new value
+in the same loop.
 
 ## Change it
 
