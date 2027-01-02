@@ -69,7 +69,8 @@ can pass a `catch`.
 
 A dialect lists parts that its compiler does not support yet under
 `random_skip`, each with a reason: `arrow`, `beside` (a call that lends an object and whose next
-argument is an `if` or `match` that may use the same object), `loan`, `jump` (`break` and `continue`), `leave` (a
+argument is an `if` or `match` that may use the same object), `for` (loops with a step that reads
+an object), `loan`, `jump` (`break` and `continue`), `leave` (a
 loop that always ends with `break` in its first run, or that moves an outer object and then
 leaves; a compiler that assumes every loop can repeat rejects safe ones), `mail` (received objects),
 `match`, `replace` (a new value for a variable), `send`, `try` or `value` (`if` and `match` that give a value).
@@ -138,6 +139,9 @@ A loop may move an outer object if that path then always leaves the loop with
 `language/ownership-lifetimes-v1.json` in atto-spec is still to come. The random
 programs have such loops, and a dialect whose compiler still rejects them lists
 `leave` under `random_skip`. Written cases will follow.
+
+The step of a `for` whose body always leaves the loop never runs. No rule says whether a
+compiler may still check it, so no random program has one.
 
 A loop that moves an outer object and gives the variable a new value before the
 next round is still open, so no program does that.
