@@ -172,7 +172,7 @@
       }
     },
     "net": {
-      "status": "atto-source.net with #1522, 2027-01-01",
+      "status": "atto-source.net with #1532, 2027-01-01",
       "spell": {
         "lend": "$1",
         "lend_mut": "borrow! mut $1",
@@ -200,12 +200,10 @@
         "ok-loan-inside-iteration": "a named loan lasts until the end of its scope, not until its last use",
         "ok-write-loans-in-turn": "a named loan lasts until the end of its scope, not until its last use",
         "ok-move-after-loan-in-branch": "a named loan lasts until the end of its scope, not until its last use",
-        "ok-mail-take-after-loan": "a named loan lasts until the end of its scope, not until its last use",
-        "ok-arrow-in-loop": "a loop may not give a variable from outside a new `<-` loan, even if nothing writes the lender"
+        "ok-mail-take-after-loan": "a named loan lasts until the end of its scope, not until its last use"
       },
       "random_skip": {
-        "loan": "a named loan lasts until the end of its scope, not until its last use",
-        "arrow": "a loop may not give a variable from outside a new `<-` loan, even if nothing writes the lender"
+        "loan": "a named loan lasts until the end of its scope, not until its last use"
       }
     }
   },

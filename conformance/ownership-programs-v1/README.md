@@ -36,9 +36,9 @@ conformance/ownership-programs-v1/run.sh llvm ../atto-source.llvm out-llvm --req
 
 The script builds the compiler's report tool (or uses `TOOL=<path>`), writes the
 programs, and compares the verdicts. It takes `rs`, `rs-nominal`, `llvm`,
-`llvm-actors`, `java`, `cranelift` or `net`. Status 0 means
+`llvm-actors`, `java`, `graal`, `cranelift` or `net`. Status 0 means
 as expected, 1 means a compiler disagrees, and 2 means the run did not happen.
-The workflow `shared-ownership-programs.yml` runs it for all seven, and a compiler
+The workflow `shared-ownership-programs.yml` runs it for all eight, and a compiler
 repository can call that workflow for its own commits.
 
 To run the steps by hand, use `atto-borrow-conform render-programs` and
@@ -105,7 +105,7 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 | cranelift | 90 | 0 | 0 | 0 |
 | llvm-actors | 90 | 0 | 0 | 0 |
 | rs-nominal | 76 | 14 | 0 | 0 |
-| net | 14 | 70 | 0 | 6 |
+| net | 14 | 71 | 0 | 5 |
 
 19 gaps are the cases in which an actor is sent an object. java refuses to let an
 actor use a class from its own file, and the C++ compiler has no general actors. java rejects 4 valid cases, listed under
@@ -127,7 +127,7 @@ Random programs, seed 1, 1,000 each:
 | cranelift | 1,000 | 959 | nothing |
 | llvm-actors | 1,000 | 625 | nothing |
 | rs-nominal | 1,000 | 380 | nothing |
-| net | 1,000 | 0 | named loans, arrows |
+| net | 1,000 | 0 | named loans |
 
 The rows need atto-source.llvm daa364c893, atto-source.java d5f9fa9f,
 atto-source.rs with [#2584](https://github.com/atto-lang/atto-source.rs/pull/2584)
@@ -136,13 +136,15 @@ atto-source.cranelift with
 [#1365](https://github.com/atto-lang/atto-source.cranelift/pull/1365), or newer. Older versions reject some valid programs. `llvm-actors` and
 `rs-nominal` have fewer graphs until the next copy of the cranelift frontend.
 
-`net` exports a graph only for a few functions, so most of its rows have none. Its 6
-known failures are valid programs that it refuses. In 5 of them a named loan
-(`val v = borrow! c;`) lasts until the end of its scope instead of its last use. In
-`ok-arrow-in-loop` a variable from outside a loop borrows another object in every
-iteration. The random programs for `net` leave both out. Its row needs
-[atto-source.net#1522](https://github.com/atto-lang/atto-source.net/pull/1522), and the
+`net` exports a graph only for a few functions, so most of its rows have none. Its 5
+known failures are valid programs that it refuses, because a named loan
+(`val v = borrow! c;`) lasts until the end of its scope instead of its last use. The
+random programs for `net` leave named loans out. Its row needs
+[atto-source.net#1532](https://github.com/atto-lang/atto-source.net/pull/1532), and the
 `llvm` row needs [atto-source.llvm#2993](https://github.com/atto-lang/atto-source.llvm/pull/2993).
+
+`graal` is atto-source.graal, which has its own copy of the Java checker. It takes the
+`java` programs and gives the same numbers as `java`.
 
 These numbers cover these programs only and are not proof of a complete checker.
 
