@@ -96,7 +96,7 @@ compiler is wrong, add a short version of it to `programs.json`.
 A graph counts only if its source hash matches the program that this command
 renders. A report from another compiler, or one that mixes compiler commits, is refused.
 
-## Results on 1 January 2027
+## Results on 2 January 2027
 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
@@ -105,7 +105,7 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 | rs | 55 | 16 | 19 | 0 |
 | cranelift | 90 | 0 | 0 | 0 |
 | llvm-actors | 90 | 0 | 0 | 0 |
-| rs-nominal | 76 | 14 | 0 | 0 |
+| rs-nominal | 90 | 0 | 0 | 0 |
 | net | 15 | 70 | 0 | 5 |
 
 19 gaps are the cases in which an actor is sent an object. The C++ compiler has no general
@@ -123,19 +123,19 @@ Random programs, seed 1, 1,000 each:
 | Compiler | Right | Of those, confirmed by a graph | Left out |
 | --- | --- | --- | --- |
 | java | 997, and 3 known refusals | 9 | named loans |
-| llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables, sends, mail |
-| rs | 1,000 | 275 | sends, mail |
-| cranelift | 1,000 | 959 | nothing |
-| llvm-actors | 1,000 | 625 | nothing |
-| rs-nominal | 1,000 | 380 | nothing |
+| llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables, objects chosen by an `if` value, arrays, sends, mail |
+| rs | 1,000 | 259 | objects chosen by an `if` value, arrays, sends, mail |
+| cranelift | 1,000 | 1,000 | nothing |
+| llvm-actors | 1,000 | 522 | nothing |
+| rs-nominal | 1,000 | 522 | nothing |
 | net | 1,000 | 2 | named loans |
 
-The rows need atto-source.llvm daa364c893, atto-source.java d5f9fa9f,
-atto-source.rs with [#2584](https://github.com/atto-lang/atto-source.rs/pull/2584)
-(`rs-nominal`: [#2596](https://github.com/atto-lang/atto-source.rs/pull/2596)) and
-atto-source.cranelift with
-[#1365](https://github.com/atto-lang/atto-source.cranelift/pull/1365), or newer. Older versions reject some valid programs. `llvm-actors` and
-`rs-nominal` have fewer graphs until the next copy of the cranelift frontend.
+These are the commits behind the numbers: atto-source.java 3df60165, atto-source.llvm 869db2b7
+(`llvm`) and da743d4e (`llvm-actors`), atto-source.rs 2e211ef4 (`rs`) and e8270266 (`rs-nominal`),
+atto-source.cranelift 12db5100 and atto-source.net 67d710eb. Older versions may reject valid
+programs, and `llvm-actors` before atto-source.llvm#2999 accepted 7 of these 1,000 that are wrong.
+`llvm-actors` and `rs-nominal` have fewer graphs than `cranelift` until they copy
+[atto-source.cranelift#1429](https://github.com/atto-lang/atto-source.cranelift/pull/1429).
 
 `net` exports a graph only for a few functions, so most of its rows have none. Its 5
 known failures are valid programs that it refuses, because a named loan
