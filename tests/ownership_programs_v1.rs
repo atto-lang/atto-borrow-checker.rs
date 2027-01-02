@@ -347,7 +347,7 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
             uses("set k <- if k >") && uses("set k <- match k over"),
             values
         );
-        let chosen = |line: &String| line.contains(" = if k > ") && line.contains(" then ");
+        let chosen = |line: &String| line.contains("if k > ") && line.contains(" then ");
         for line in programs.cases.iter().flat_map(|case| &case.main) {
             // atto-spec chapter 27: an arm of a value `if` is pure.
             assert!(!chosen(line) || !line.contains("lend_mut"), "{line}");
