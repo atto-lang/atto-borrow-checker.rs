@@ -8,6 +8,7 @@
   ],
   "methods": {
     "grow": "  pub fnc grow(): int { self.x = self.x + 1; return self.x; }",
+    "raise_by": "  pub fnc raise_by(int n): int { self.x = self.x + n; return self.x; }",
     "sum": "  pub fnc sum(): int { return self.x + self.y; }"
   },
   "actor": {
@@ -1304,6 +1305,58 @@
         "let int k = 0;",
         "while k < 2 do set k <- k + 1; set b <- a; done",
         "return k + a.x + z.x;"
+      ]
+    },
+    {
+      "id": "ok-method-argument-read-first",
+      "title": "A value read from the object before the call that writes it",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int k = c.x;",
+        "return c.raise_by(k) + c.sum();"
+      ]
+    },
+    {
+      "id": "ok-method-argument-other-owner",
+      "title": "A method writes one object and its argument reads another",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let mut C d = new C();",
+        "return c.raise_by(d.x) + c.raise_by(d.sum());"
+      ]
+    },
+    {
+      "id": "reject-method-argument-reads-object",
+      "title": "An argument reads the object that the method writes",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut C c = new C();",
+        "return c.raise_by(c.x);"
+      ]
+    },
+    {
+      "id": "reject-method-argument-calls-object",
+      "title": "An argument calls a method of the object that the method writes",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut C c = new C();",
+        "return c.raise_by(c.sum());"
+      ]
+    },
+    {
+      "id": "reject-method-argument-lends-object",
+      "title": "An argument lends the object that the method writes",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut C c = new C();",
+        "return c.raise_by(look(<<lend c>>));"
       ]
     }
   ]
