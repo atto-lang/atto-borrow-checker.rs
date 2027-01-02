@@ -11,9 +11,6 @@
     "raise_by": "  pub fnc raise_by(int n): int { self.x = self.x + n; return self.x; }",
     "sum": "  pub fnc sum(): int { return self.x + self.y; }"
   },
-  "classes": {
-    "Pair": "define class Pair as\n  pub let mut C first = new C();\n  pub let mut C second = new C();\n  pub let int n = 1;\n  pub fnc total(): int { return self.first.x + self.n; }\nend"
-  },
   "actor": {
     "source": [
       "define actor Sink as",
@@ -40,6 +37,7 @@
         "send": "sink.send(take! $1);"
       },
       "helpers": {
+        "Pair": "define class Pair as\n  pub let mut C first = new C();\n  pub let mut C second = new C();\n  pub let int n = 1;\n  pub fnc total(): int { return self.first.x + self.n; }\nend",
         "look": "fnc look(C c): int { return c.x; }",
         "both": "fnc both(C a, C b): int { return a.x + b.y; }",
         "beside": "fnc beside(C c, int n): int { return c.x + n; }",
@@ -67,6 +65,7 @@
         "send": null
       },
       "helpers": {
+        "Pair": null,
         "look": "fnc look(borrow C c): int { return c.x; }",
         "both": "fnc both(borrow C a, borrow C b): int { return a.x + b.y; }",
         "beside": null,
@@ -106,6 +105,7 @@
         "send": null
       },
       "helpers": {
+        "Pair": null,
         "look": "fnc look(rebind C c): int { return c.x; }",
         "both": "fnc both(rebind C a, rebind C b): int { return a.x + b.y; }",
         "beside": null,
@@ -141,6 +141,7 @@
         "send": "sink.send(take! $1);"
       },
       "helpers": {
+        "Pair": "define class Pair as\n  pub let mut C first = new C();\n  pub let mut C second = new C();\n  pub let int n = 1;\n  pub fnc total(): int { return self.first.x + self.n; }\nend",
         "look": "fnc look(C c): int { return c.x; }",
         "both": "fnc both(C a, C b): int { return a.x + b.y; }",
         "beside": "fnc beside(C c, int n): int { return c.x + n; }",
@@ -181,6 +182,7 @@
         "send": "sink.send(take! $1);"
       },
       "helpers": {
+        "Pair": "define class Pair as\n  pub let mut C first = new C();\n  pub let mut C second = new C();\n  pub let int n = 1;\n  pub fnc total(): int { return self.first.x + self.n; }\nend",
         "look": "fnc look(C c): int { return c.x; }",
         "both": "fnc both(C a, C b): int { return a.x + b.y; }",
         "beside": "fnc beside(C c, int n): int { return c.x + n; }",
@@ -208,6 +210,7 @@
         "send": "sink.send(take! $1);"
       },
       "helpers": {
+        "Pair": "define class Pair as\n  pub let mut C first = new C();\n  pub let mut C second = new C();\n  pub let int n = 1;\n  pub fnc total(): int { return self.first.x + self.n; }\nend",
         "look": "fnc look(C c): int { return c.x; }",
         "both": "fnc both(C a, C b): int { return a.x + b.y; }",
         "beside": "fnc beside(C c, int n): int { return c.x + n; }",

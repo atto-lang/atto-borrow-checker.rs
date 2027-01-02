@@ -61,8 +61,6 @@ pub struct Programs {
     prelude: Vec<String>,
     /// Methods of that class. A program gets only those that it calls.
     methods: BTreeMap<String, Option<String>>,
-    /// More classes. A program gets only those of which it makes an object.
-    classes: BTreeMap<String, Option<String>>,
     /// The actor that receives what `<<send c>>` sends, and the statement that
     /// starts it. Only a program that sends gets them.
     actor: Vec<String>,
@@ -136,10 +134,6 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
     let methods = table(f.req("methods")?, "methods")?;
     if methods.values().any(Option::is_none) {
         return Err(wire("methods", "a method needs a source text"));
-    }
-    let classes = table(f.req("classes")?, "classes")?;
-    if classes.values().any(Option::is_none) {
-        return Err(wire("classes", "a class needs a source text"));
     }
     let mut a = Fields::of(f.req("actor")?, "actor")?;
     let actor = strings(a.arr("source")?, "actor")?;
@@ -242,7 +236,6 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
     let programs = Programs {
         prelude,
         methods,
-        classes,
         actor,
         start,
         receive,
@@ -331,12 +324,6 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
     }
     out.push_str(&programs.prelude[class_end]);
     out.push('\n');
-    for (name, text) in &programs.classes {
-        if calls(&source, name) {
-            out.push_str(text.as_deref().unwrap_or_default());
-            out.push('\n');
-        }
-    }
     for (name, text) in &d.helpers {
         if calls(&source, name) {
             match text {

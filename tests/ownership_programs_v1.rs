@@ -121,10 +121,11 @@ fn the_corpus_is_balanced_and_names_real_compilers() {
     };
     // The cases in which an actor is sent an object. The C++ compiler also refuses every
     // `susp` declaration (8 cases), and has no `<-` (1 case).
+    // It and `rs` have no class with an object in a field (5 cases).
     for (dialect, count) in [
         ("java", 0),
-        ("llvm", 28),
-        ("rs", 19),
+        ("llvm", 33),
+        ("rs", 24),
         ("cranelift", 0),
         ("net", 0),
     ] {

@@ -19,8 +19,9 @@ compilers still spell differently:
 `mail` can also be the operand of another operation, as in `<<take mail>>`. A case that
 uses it is the body of a `receive`, and `main` is empty.
 
-`programs.json` holds the cases and the spellings. A program gets a method of
-`methods`, or a class of `classes`, only if it uses it. The `spec` dialect is the
+`programs.json` holds the cases and the spellings. A program gets a method
+or a helper only if it uses it. `null` means that the compiler lacks it: `rs` and `llvm` have
+no class with an object in a field (`Pair`). The `spec` dialect is the
 call syntax of atto-spec. It checks this repository's source rules. The `cranelift`
 dialect is for the frontend that compiles general actors. atto-source.llvm has a
 copy of it next to its C++ one, so two compilers run there: `llvm` is the C++ one,
