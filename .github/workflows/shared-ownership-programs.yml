@@ -23,7 +23,7 @@ on:
     inputs:
       compilers:
         description: JSON list of compilers
-        default: '["rs", "rs-nominal", "llvm", "llvm-actors", "java", "cranelift", "net"]'
+        default: '["rs", "rs-nominal", "llvm", "llvm-actors", "java", "graal", "cranelift", "net"]'
         type: string
       ref:
         description: Compiler commit or branch
@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        compiler: ${{ fromJSON(inputs.compilers || '["rs", "rs-nominal", "llvm", "llvm-actors", "java", "cranelift", "net"]') }}
+        compiler: ${{ fromJSON(inputs.compilers || '["rs", "rs-nominal", "llvm", "llvm-actors", "java", "graal", "cranelift", "net"]') }}
     steps:
       - name: Check out the checker and the programs
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262

@@ -2,7 +2,7 @@
 # Build one compiler's borrow-report tool, run it on the shared ownership
 # programs, and compare its verdicts with the expected ones.
 #
-#   run.sh <rs|rs-nominal|llvm|llvm-actors|java|cranelift|net> <compiler checkout> <new output dir> [--require-graphs]
+#   run.sh <rs|rs-nominal|llvm|llvm-actors|java|graal|cranelift|net> <compiler checkout> <new output dir> [--require-graphs]
 #          [--random <seed> <count>]
 #
 # --random also runs that many random programs. The same seed gives the same ones.
@@ -15,7 +15,7 @@ set -euo pipefail
 stop() { echo "run.sh: $*" >&2; exit 2; }
 trap 'stop "line $LINENO failed"' ERR
 
-usage="usage: run.sh <rs|rs-nominal|llvm|llvm-actors|java|cranelift|net> <compiler checkout> <new output dir> [--require-graphs] [--random <seed> <count>]"
+usage="usage: run.sh <rs|rs-nominal|llvm|llvm-actors|java|graal|cranelift|net> <compiler checkout> <new output dir> [--require-graphs] [--random <seed> <count>]"
 [ $# -ge 3 ] || stop "$usage"
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -25,6 +25,8 @@ case $name in
 # copy of the cranelift frontend, so it takes the same programs.
 llvm-actors) dialect=cranelift backend=llvm ;;
 rs-nominal) dialect=cranelift backend=rs ;;
+# atto-source.graal has its own copy of the Java checker, and its reports say java too.
+graal) dialect=java backend=java ;;
 esac
 compiler=$(cd "$2" && pwd)
 mkdir "$3"
@@ -77,7 +79,7 @@ llvm-actors)
     tool=$out/build/debug/atto-llvm
   fi
   ;;
-java)
+java | graal)
   if [ -z "$tool" ]; then
     mvn -q -DskipTests compile
     tool=$compiler/target/classes
@@ -131,7 +133,7 @@ compare() {
   llvm | cranelift)
     "$tool" --emit-borrow-report "$dir"/programs/*.atto --out "$dir/report.jsonl" --compiler-git-sha "$sha"
     ;;
-  java)
+  java | graal)
     java -cp "$tool" dev.oreslang.types.BorrowReportCli \
       --emit-borrow-report "$dir"/programs/*.atto --out "$dir/report.jsonl" --compiler-git-sha "$sha"
     ;;
