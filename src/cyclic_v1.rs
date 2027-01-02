@@ -771,6 +771,9 @@ fn check_with_ranges(
 }
 
 #[cfg(test)]
+mod soundness;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
