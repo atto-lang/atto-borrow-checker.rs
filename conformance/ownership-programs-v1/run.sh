@@ -2,20 +2,20 @@
 # Build one compiler's borrow-report tool, run it on the shared ownership
 # programs, and compare its verdicts with the expected ones.
 #
-#   run.sh <rs|rs-nominal|llvm|llvm-actors|java|cranelift> <compiler checkout> <new output dir> [--require-graphs]
+#   run.sh <rs|rs-nominal|llvm|llvm-actors|java|graal|cranelift|net> <compiler checkout> <new output dir> [--require-graphs]
 #          [--random <seed> <count>]
 #
 # --random also runs that many random programs. The same seed gives the same ones.
 #
 # TOOL=<path> uses a report tool that is already built from that checkout:
 # attoc, atto-nominal-wasm, atto-llvm-borrow-report, atto-llvm, the Java classes directory, or
-# attoc-cranelift.
+# attoc-cranelift, oresnet.dll.
 # Exit status: 0 as expected, 1 a compiler disagrees, 2 the run did not happen.
 set -euo pipefail
 stop() { echo "run.sh: $*" >&2; exit 2; }
 trap 'stop "line $LINENO failed"' ERR
 
-usage="usage: run.sh <rs|rs-nominal|llvm|llvm-actors|java|cranelift> <compiler checkout> <new output dir> [--require-graphs] [--random <seed> <count>]"
+usage="usage: run.sh <rs|rs-nominal|llvm|llvm-actors|java|graal|cranelift|net> <compiler checkout> <new output dir> [--require-graphs] [--random <seed> <count>]"
 [ $# -ge 3 ] || stop "$usage"
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -25,6 +25,8 @@ case $name in
 # copy of the cranelift frontend, so it takes the same programs.
 llvm-actors) dialect=cranelift backend=llvm ;;
 rs-nominal) dialect=cranelift backend=rs ;;
+# atto-source.graal has its own copy of the Java checker, and its reports say java too.
+graal) dialect=java backend=java ;;
 esac
 compiler=$(cd "$2" && pwd)
 mkdir "$3"
@@ -77,7 +79,7 @@ llvm-actors)
     tool=$out/build/debug/atto-llvm
   fi
   ;;
-java)
+java | graal)
   if [ -z "$tool" ]; then
     mvn -q -DskipTests compile
     tool=$compiler/target/classes
@@ -87,6 +89,12 @@ cranelift)
   if [ -z "$tool" ]; then
     cargo build --quiet --locked --release --bin attoc-cranelift --target-dir "$out/build"
     tool=$out/build/release/attoc-cranelift
+  fi
+  ;;
+net)
+  if [ -z "$tool" ]; then
+    dotnet build compiler/Ores.Net.Compiler -c Release -o "$out/build" --nologo -v q >/dev/null
+    tool=$out/build/oresnet.dll
   fi
   ;;
 *) stop "no borrow report tool for $name" ;;
@@ -115,10 +123,17 @@ compare() {
     done
     cat "$dir"/reports/*.jsonl > "$dir/report.jsonl"
     ;;
+  net)
+    # One program at a time too, and each start of .NET takes a while, so four at once.
+    mkdir "$dir/reports"
+    (cd "$dir/programs" && printf '%s\n' *.atto) | xargs -P 4 -I{} \
+      dotnet "$tool" --emit-borrow-report "$dir/programs/{}" --out "$dir/reports/{}.jsonl" --compiler-git-sha "$sha"
+    cat "$dir"/reports/*.jsonl > "$dir/report.jsonl"
+    ;;
   llvm | cranelift)
     "$tool" --emit-borrow-report "$dir"/programs/*.atto --out "$dir/report.jsonl" --compiler-git-sha "$sha"
     ;;
-  java)
+  java | graal)
     java -cp "$tool" dev.oreslang.types.BorrowReportCli \
       --emit-borrow-report "$dir"/programs/*.atto --out "$dir/report.jsonl" --compiler-git-sha "$sha"
     ;;

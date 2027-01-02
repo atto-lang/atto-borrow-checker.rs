@@ -339,7 +339,8 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
     if receives {
         out.push_str(&programs.receive.join("\n"));
         out.push('\n');
-    } else if sends {
+    } else if sends || source.contains("await ") {
+        // A program that waits needs a caller that may wait.
         out.push_str("pub susp fnc main(): int {\n");
     } else {
         out.push_str("pub fnc main(): int {\n");
