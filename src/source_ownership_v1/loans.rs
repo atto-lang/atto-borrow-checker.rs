@@ -1,8 +1,8 @@
 //! Local ownership facts for unambiguous, explicitly typed declarations.
-//! Branch joins, implicit captures and ownership through projections need MIR.
+//! Branch joins, ambiguous closures and ownership through projections need MIR.
 use super::{
-    finding, formal, items, label, mark, mark_transfers, operand, operator, word, Callable,
-    Exports, Finding, Token, TokenKind, Work, BORROW, LOOKAHEAD, OWNERSHIP,
+    captures, finding, formal, items, label, mark, mark_transfers, operand, operator, word,
+    Callable, Exports, Finding, Token, TokenKind, Work, BORROW, LOOKAHEAD, OWNERSHIP,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -108,7 +108,7 @@ fn methods(
                 formal.kept = formal.rebind;
             }
         } else {
-            mark_transfers(tokens, &mut member, work);
+            mark_transfers(tokens, pair, &mut member, work);
         }
         methods
             .entry(name.to_owned())
@@ -210,6 +210,8 @@ impl Declarations {
         tokens: &[Token],
         callable: &Callable,
         scope: &BTreeMap<String, (u32, bool)>,
+        pair: &[Option<usize>],
+        work: &Work,
         out: &mut Vec<Finding>,
     ) -> Receivers<'a> {
         let mut receivers = Receivers::new();
@@ -230,9 +232,63 @@ impl Declarations {
         }
         // A loan overlaps a transfer only if its alias is used afterwards,
         // without a redefinition or a change in control flow.
-        let mut views = BTreeMap::new();
+        let mut views: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
+        let mut owners = BTreeSet::new();
         let mut moves = BTreeMap::new();
+        // An independent task has its own locals. Preserve the parent's
+        // outstanding loans while checking the body of an unrelated child.
+        let mut parents = Vec::new();
         for at in open + 1..close {
+            if matches!(parents.last(), Some((end, _, _)) if *end == at) {
+                (_, views, moves) = parents.pop().unwrap();
+                continue;
+            }
+            if let Some((start, end)) = captures::task(tokens, pair, at, close) {
+                let used = captures::uses(tokens, start, end, work);
+                let later = |name: &str| {
+                    super::use_after_transfer(tokens, (open, close), at, end + 1, name, work)
+                };
+                for (&name, &site) in &used {
+                    let param = parameters_by_name.get(name);
+                    if param.is_some_and(|mode| !mode.consumes) || views.contains_key(name) {
+                        out.push(finding(
+                            &tokens[site],
+                            BORROW,
+                            format!(
+                                "A loan of `{name}` cannot become the independent task's owner"
+                            ),
+                        ));
+                        continue;
+                    }
+                    if !owners.contains(name) && param.is_none() {
+                        continue;
+                    }
+                    if let Some(next) = later(name) {
+                        out.push(finding(
+                            &tokens[next],
+                            super::MOVED,
+                            format!(
+                                "`{name}` moved into a task at {}:{} and cannot be used here",
+                                tokens[at].line, tokens[at].column
+                            ),
+                        ));
+                    }
+                }
+                if work.spend(views.len()) {
+                    for (&alias, &(owner, _)) in &views {
+                        if used.contains_key(owner)
+                            && (used.contains_key(alias) || later(alias).is_some())
+                        {
+                            out.push(finding(
+                                &tokens[at],
+                                BORROW,
+                                format!("`{owner}` is still lent to `{alias}` at task submission"),
+                            ));
+                        }
+                    }
+                }
+                parents.push((end, std::mem::take(&mut views), std::mem::take(&mut moves)));
+            }
             if boundary(tokens, at) {
                 views.clear();
                 moves.clear();
@@ -262,6 +318,13 @@ impl Declarations {
                     let alias = typed
                         .map(|(local, _)| local)
                         .or_else(|| (eq == at + 2).then(|| word(tokens, at + 1)).flatten());
+                    if word(tokens, eq + 1) == Some("new")
+                        && word(tokens, eq + 2).is_some_and(|ty| self.classes.contains(ty))
+                    {
+                        if let Some(local) = alias.filter(|local| unique(local)) {
+                            owners.insert(local);
+                        }
+                    }
                     if operator(tokens, eq + 1) == Some("borrow") {
                         let place = operand(tokens, eq + 1);
                         if let (Some(alias), Some(owner)) = (alias, word(tokens, place)) {
@@ -273,6 +336,17 @@ impl Declarations {
                 }
             }
             if let Some(mode) = parameters_by_name.get(name) {
+                if !mode.rebind
+                    && word(tokens, at - 1) == Some("set")
+                    && mark(tokens, at + 1, '<')
+                    && mark(tokens, at + 2, '-')
+                {
+                    out.push(finding(
+                        &tokens[at],
+                        "E_IMMUTABLE_REBIND",
+                        format!("Replacing `{name}` requires a rebind parameter"),
+                    ));
+                }
                 if !mode.writable
                     && mark(tokens, at + 1, '.')
                     && word(tokens, at + 2).is_some()
@@ -283,7 +357,7 @@ impl Declarations {
                 {
                     out.push(finding(
                         &tokens[at],
-                        BORROW,
+                        "E_MUTABILITY",
                         format!("Writing through `{name}` requires a mut parameter"),
                     ));
                 }

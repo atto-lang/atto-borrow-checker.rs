@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 use crate::source_precheck_v1::{Finding, Severity, Token, TokenKind};
 
+mod captures;
 mod loans;
 
 /// An ownership operator appears in a declaration.
@@ -25,7 +26,7 @@ pub const CALLSITE_MUT: &str = "E_CALLSITE_MUT_REQUIRES_BORROW";
 pub const BORROW_MUT_REQUIRED: &str = "E_BORROW_MUT_REQUIRED";
 /// Loans in one call overlap, or `take!` targets a read-only parameter.
 pub const BORROW: &str = "E_BORROW";
-/// A binding is used after `take!` moved it.
+/// A binding is used after a transfer or independent task capture.
 pub const MOVED: &str = "E_MOVED";
 /// A parameter moved in the callee requires transfer at the call.
 pub const OWNERSHIP: &str = "E_OWNERSHIP";
@@ -263,7 +264,7 @@ fn callables(tokens: &[Token], pair: &[Option<usize>], work: &Work) -> Vec<Calla
                 .map(|range| formal(tokens, range))
                 .collect(),
         };
-        mark_transfers(tokens, &mut callable, work);
+        mark_transfers(tokens, pair, &mut callable, work);
         out.push(callable);
     }
     // In source order, so that nested callables follow their parent.
@@ -336,7 +337,18 @@ fn signature_operators(tokens: &[Token], found: &[Callable], out: &mut Vec<Findi
         let Some(name) = operator(tokens, at) else {
             continue;
         };
-        if inside > 0 || !(mark(tokens, at - 1, '(') || mark(tokens, at - 1, ',')) {
+        // Keyword-free methods, interface members and closures can have
+        // either or both parameter permissions before the offending word.
+        let mut start = at;
+        while start > 0 && matches!(word(tokens, start - 1), Some("mut" | "rebind")) {
+            start -= 1;
+        }
+        if inside > 0
+            || start == 0
+            || !(mark(tokens, start - 1, '(')
+                || mark(tokens, start - 1, ',')
+                || mark(tokens, start - 1, '|'))
+        {
             continue;
         }
         let mut next = operand(tokens, at);
@@ -359,7 +371,10 @@ fn signature_operators(tokens: &[Token], found: &[Callable], out: &mut Vec<Findi
             }
         }
         let named = word(tokens, next).is_some_and(|name| !matches!(name, "as" | "in" | "is"));
-        if named && (mark(tokens, next + 1, ',') || mark(tokens, next + 1, ')')) {
+        let lambda_end = mark(tokens, next + 1, '|')
+            && mark(tokens, next + 2, '-')
+            && mark(tokens, next + 3, '>');
+        if named && (mark(tokens, next + 1, ',') || mark(tokens, next + 1, ')') || lambda_end) {
             report(at, name);
         }
     }
@@ -459,7 +474,7 @@ fn bindings(tokens: &[Token], callable: &Callable) -> BTreeMap<String, (u32, boo
 
 /// Only a transfer of the incoming value proves that the caller must give it
 /// up. Do not infer this from a field move, a rebound name or an inner scope.
-fn mark_transfers(tokens: &[Token], callable: &mut Callable, work: &Work) {
+fn mark_transfers(tokens: &[Token], pair: &[Option<usize>], callable: &mut Callable, work: &Work) {
     let Some((open, close)) = callable.body else {
         return;
     };
@@ -488,6 +503,26 @@ fn mark_transfers(tokens: &[Token], callable: &mut Callable, work: &Work) {
     let mut crossed = false;
     let mut straight = true;
     for at in open + 1..close {
+        if let Some((start, end)) = captures::task(tokens, pair, at, close) {
+            for name in captures::uses(tokens, start, end, work).keys() {
+                if let Some(mode) = formals.get_mut(name) {
+                    mode.kept = !mode.scalar;
+                }
+            }
+        }
+        if word(tokens, at) == Some("return") || mark(tokens, at, '^') {
+            if mark(tokens, at + 1, '|') {
+                for name in captures::returned_lambda(tokens, at + 1, close, work) {
+                    if let Some(mode) = formals.get_mut(name) {
+                        mode.kept = !mode.scalar;
+                    }
+                }
+            } else if mark(tokens, at + 2, ';') {
+                if let Some(mode) = word(tokens, at + 1).and_then(|name| formals.get_mut(name)) {
+                    mode.kept = !mode.scalar;
+                }
+            }
+        }
         // A nested declaration or closure introduces new bindings which this
         // lexical pass cannot distinguish from the incoming ones.
         if mark(tokens, at, '|')
@@ -625,11 +660,12 @@ fn direct_modules(
 }
 
 /// Index of the first token of the statement that contains `at`.
-fn statement_start(tokens: &[Token], at: usize, floor: usize) -> usize {
+fn statement_start(tokens: &[Token], at: usize, floor: usize, work: &Work) -> usize {
     (floor..at)
         .rev()
         .find(|index| {
-            matches!(tokens[*index].kind, TokenKind::Mark(';' | '{' | '}'))
+            !work.spend(1)
+                || matches!(tokens[*index].kind, TokenKind::Mark(';' | '{' | '}'))
                 || matches!(
                     word(tokens, *index),
                     Some("do" | "then" | "else" | "fi" | "done" | "end")
@@ -639,14 +675,15 @@ fn statement_start(tokens: &[Token], at: usize, floor: usize) -> usize {
 }
 
 /// The first use of `name` that must run after the transfer at `at`.
-fn use_after_take(
+fn use_after_transfer(
     tokens: &[Token],
     (open, close): (usize, usize),
     at: usize,
+    after: usize,
     name: &str,
     work: &Work,
 ) -> Option<usize> {
-    let start = statement_start(tokens, at, open + 1);
+    let start = statement_start(tokens, at, open + 1, work);
     if !work.spend(at - start) {
         return None;
     }
@@ -684,7 +721,7 @@ fn use_after_take(
         Some("return" | "throw" | "raise" | "panic" | "break" | "continue")
     ) || mark(tokens, start, '^');
     let mut depth = 0i32;
-    let mut index = operand(tokens, at) + 1;
+    let mut index = after;
     while index < close && work.spend(1) {
         match &tokens[index].kind {
             TokenKind::Mark('{') => depth += 1,
@@ -758,7 +795,7 @@ pub(crate) fn check(tokens: &[Token], load: impl FnMut(&str) -> Option<String>) 
             break;
         }
         let scope = bindings(tokens, callable);
-        let receivers = declarations.check_body(tokens, callable, &scope, &mut out);
+        let receivers = declarations.check_body(tokens, callable, &scope, &pair, &work, &mut out);
         let mut nested = found[index + 1..]
             .iter()
             .take_while(|inner| inner.params.0 < body.1)
@@ -781,7 +818,9 @@ pub(crate) fn check(tokens: &[Token], load: impl FnMut(&str) -> Option<String>) 
                     || mark(tokens, place + 1, ',')
                     || mark(tokens, place + 1, ';');
                 if let Some(name) = word(tokens, place).filter(|name| whole && once(name)) {
-                    if let Some(later) = use_after_take(tokens, body, at, name, &work) {
+                    if let Some(later) =
+                        use_after_transfer(tokens, body, at, place + 1, name, &work)
+                    {
                         out.push(finding(
                             &tokens[later],
                             MOVED,

@@ -37,6 +37,8 @@ JSON output says which one ran in `summary.assurance`: `source-rules` or `canoni
 
 For simple class parameters, a read loan cannot be forwarded as an owner and `rebind` alone does not permit a field write. The checker tracks an explicit local loan until its last use on a straight-line path. It also diagnoses a writable loan from a fresh local owner when the callee uses that parameter after an `await`.
 
+For a fresh owner of a locally declared class, the checker follows a transfer at independent task submission into the parent’s remaining statements. It checks subsequent parent reads, second captures and loans still used after submission. A returned owner or a returned lambda that keeps a parameter can also require transfer from the caller. Inline `sync task` has no child transfer. Ambiguous bindings, control-flow joins and the transitive proof of sendability still need typed analysis.
+
 A call through a declared interface uses its signature. A `rebind` parameter requires a transfer even if one implementation only reads the value. Conversely, an implementation cannot keep a `mut` parameter that the interface lets callers lend. These checks require locally visible, unambiguous declarations and simple parameter types.
 
 The source pass considers at most 32 direct imports per file. It skips links, other packages and unresolved or ambiguous calls. It does not recurse through dependencies or add imported files to the report. Stdin has no package context. Use typed MIR to check control flow, pinning, projections and ownership facts beyond this lexical analysis.
@@ -86,7 +88,9 @@ For `verify-mir`, line and column are the block and operation, counted from 1. B
 | `E_CALLSITE_MUT_REQUIRES_BORROW` | A call passes `mut x` instead of `borrow! x` |
 | `E_BORROW_MUT_REQUIRED` | A new owner is passed bare to a `mut` parameter |
 | `E_BORROW` | `take! x` targets a read-only parameter, or loans in one call overlap |
-| `E_MOVED` | A binding is used after `take!` on the same path |
+| `E_MUTABILITY` | a write through a plain or `rebind` parameter requires `mut` |
+| `E_MOVED` | A binding is used after `take!` or an independent task capture on the same path |
+| `E_IMMUTABLE_REBIND` | A parameter is replaced without `rebind` |
 | `E_OWNERSHIP` | The call lends where transfer is required, or an implementation keeps a parameter that may be lent |
 | `E_SUSPEND_WITH_LIVE_LOAN` | A writable call loan is still live after a suspension |
 | `E_SOURCE_BUDGET` | The file nests too deeply to finish the ownership rules |
