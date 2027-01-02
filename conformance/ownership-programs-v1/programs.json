@@ -134,10 +134,6 @@
         "mail": "mail.value",
         "send": "sink.send(take! $1);"
       },
-      "library": {
-        "class": "import class C from \"$1\";",
-        "helper": "import fnc $1 from \"$2\";"
-      },
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",
         "both": "fnc both(C a, C b): int { return a.x + b.y; }",

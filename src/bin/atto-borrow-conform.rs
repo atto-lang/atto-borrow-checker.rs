@@ -483,17 +483,12 @@ fn cmd_random_programs(path: &str, dialect: &str, seed: &str, count: &str) -> Re
 fn cmd_render_programs(path: &str, dialect: &str, dir: &str) -> Result<bool, String> {
     let programs = load_programs(path)?;
     let mut sources = Vec::new();
-    let mut libraries = Vec::new();
     let mut gaps = 0u64;
     for case in &programs.cases {
         match ownership_programs_v1::render(&programs, dialect, case)
             .map_err(|e| format!("{path}: {e}"))?
         {
-            Rendered::Source(source) => sources.push((format!("{}.atto", case.id), source)),
-            Rendered::Linked { source, library } => {
-                sources.push((format!("{}.atto", case.id), source));
-                libraries.push((ownership_programs_v1::library_path(&case.id), library));
-            }
+            Rendered::Source(source) => sources.push((&case.id, source)),
             Rendered::Gap(missing) => {
                 gaps += 1;
                 println!(
@@ -504,12 +499,8 @@ fn cmd_render_programs(path: &str, dialect: &str, dir: &str) -> Result<bool, Str
         }
     }
     std::fs::create_dir(dir).map_err(|e| format!("{dir}: {e}"))?;
-    if !libraries.is_empty() {
-        let folder = std::path::Path::new(dir).join("library");
-        std::fs::create_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    }
-    for (name, source) in sources.iter().chain(&libraries) {
-        let file = std::path::Path::new(dir).join(name);
+    for (id, source) in &sources {
+        let file = std::path::Path::new(dir).join(format!("{id}.atto"));
         std::fs::write(&file, source).map_err(|e| format!("{}: {e}", file.display()))?;
     }
     println!(
