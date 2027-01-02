@@ -129,6 +129,52 @@ fn a_returned_owner_or_closure_requires_transfer_only_if_it_keeps_the_argument()
 }
 
 #[test]
+fn every_branch_must_replace_the_incoming_owner_before_a_loan_can_be_returned() {
+    for (body, all) in [
+        ("set p <- new Ticket(42);", true),
+        ("if b do set p <- new Ticket(42); fi", false),
+        (
+            "if b do set p <- new Ticket(42); else set p <- new Ticket(43); fi",
+            true,
+        ),
+        (
+            "if b do set p <- new Ticket(42); else if c do set p <- new Ticket(43); fi fi",
+            false,
+        ),
+        ("if (b) { set p <- new Ticket(42); }", false),
+        ("if (b) { set p <- new Ticket(42); } else if (c) { set p <- new Ticket(4); }", false),
+        ("if (b) { set p <- new Ticket(42); } else if (c) { set p <- new Ticket(4); } else { set p <- new Ticket(5); }", true),
+        ("set p <- renew(take! p);",false),
+        (
+            "if (b) { set p <- new Ticket(42); } else { set p <- new Ticket(43); }",
+            true,
+        ),
+    ] {
+        for transfer in ["return take! p;", "return p;"] {
+            let source=format!("fnc choose(rebind Ticket p, bool b, bool c):Ticket {{ {body} {transfer} }}
+                fnc main():int {{val owner=new Ticket(4); val r=choose(owner,true,false); return r.number;}}");
+            let found = errors(&source);
+            if all {
+                assert!(found.is_empty(), "{source}: {found:?}");
+            } else {
+                assert_eq!(found, ["E_OWNERSHIP"], "{source}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_replacement_only_becomes_available_after_its_initializer() {
+    let run = |rhs: &str| {
+        errors(&format!(
+            "fnc change(rebind Ticket p):int {{ set p <- {rhs}; return p.number; }}"
+        ))
+    };
+    assert!(run("renew(take! p)").is_empty());
+    assert_eq!(run("renew(take! p, p.number)"), ["E_MOVED"]);
+}
+
+#[test]
 fn replacement_and_field_write_permissions_are_independent() {
     for mode in ["", "mut "] {
         assert_eq!(

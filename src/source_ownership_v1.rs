@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use crate::source_precheck_v1::{Finding, Severity, Token, TokenKind};
 
 mod captures;
+mod inputs;
 mod loans;
 
 /// An ownership operator appears in a declaration.
@@ -502,10 +503,14 @@ fn mark_transfers(tokens: &[Token], pair: &[Option<usize>], callable: &mut Calla
     let mut awaiting = false;
     let mut crossed = false;
     let mut straight = true;
+    let mut inputs = inputs::Inputs::default();
     for at in open + 1..close {
+        if !inputs.advance(tokens, pair, at, work) {
+            return;
+        }
         if let Some((start, end)) = captures::task(tokens, pair, at, close) {
             for name in captures::uses(tokens, start, end, work).keys() {
-                if let Some(mode) = formals.get_mut(name) {
+                if let Some(mode) = formals.get_mut(name).filter(|_| inputs.original(name)) {
                     mode.kept = !mode.scalar;
                 }
             }
@@ -513,12 +518,15 @@ fn mark_transfers(tokens: &[Token], pair: &[Option<usize>], callable: &mut Calla
         if word(tokens, at) == Some("return") || mark(tokens, at, '^') {
             if mark(tokens, at + 1, '|') {
                 for name in captures::returned_lambda(tokens, at + 1, close, work) {
-                    if let Some(mode) = formals.get_mut(name) {
+                    if let Some(mode) = formals.get_mut(name).filter(|_| inputs.original(name)) {
                         mode.kept = !mode.scalar;
                     }
                 }
             } else if mark(tokens, at + 2, ';') {
-                if let Some(mode) = word(tokens, at + 1).and_then(|name| formals.get_mut(name)) {
+                if let Some(mode) = word(tokens, at + 1)
+                    .filter(|name| inputs.original(name))
+                    .and_then(|name| formals.get_mut(name))
+                {
                     mode.kept = !mode.scalar;
                 }
             }
@@ -546,8 +554,11 @@ fn mark_transfers(tokens: &[Token], pair: &[Option<usize>], callable: &mut Calla
         if mark(tokens, at + 1, '=') && !mark(tokens, at + 2, '=')
             || mark(tokens, at + 1, '<') && mark(tokens, at + 2, '-')
         {
-            formals.remove(name);
+            if formals.contains_key(name) {
+                inputs.replace(name, tokens, pair, at, work);
+            }
         } else if at >= 2
+            && inputs.original(name)
             && operator(tokens, at - 2) == Some("take")
             && matches!(tokens[at + 1].kind, TokenKind::Mark(')' | ',' | ';'))
         {
@@ -720,6 +731,12 @@ fn use_after_transfer(
         word(tokens, start),
         Some("return" | "throw" | "raise" | "panic" | "break" | "continue")
     ) || mark(tokens, start, '^');
+    // Moving the old value in `set x <- renew(take! x);` does not
+    // consume the value installed after the initializer finishes.
+    let refills = word(tokens, start) == Some("set")
+        && word(tokens, start + 1) == Some(name)
+        && mark(tokens, start + 2, '<')
+        && mark(tokens, start + 3, '-');
     let mut depth = 0i32;
     let mut index = after;
     while index < close && work.spend(1) {
@@ -731,7 +748,7 @@ fn use_after_transfer(
                     return None;
                 }
             }
-            TokenKind::Mark(';') if leaves => return None,
+            TokenKind::Mark(';') if leaves || (refills && depth == 0) => return None,
             TokenKind::Mark('?') if leaves => return None,
             TokenKind::Mark(':') if leaves && !label(tokens, index) => return None,
             TokenKind::Word(text) if PATH_ENDS.contains(&text.as_str()) => return None,
