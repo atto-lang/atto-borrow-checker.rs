@@ -53,6 +53,8 @@ pub struct Skip {
     pub try_: bool,
     /// `try … end`, which gives a value.
     pub try_value: bool,
+    /// The same as an argument of a call, beside an object that the call borrows.
+    pub try_beside: bool,
     /// Sending an object to an actor.
     pub send: bool,
     /// A program that is the `receive` of an actor and uses the object it was sent.
@@ -71,7 +73,7 @@ pub struct Skip {
 }
 
 impl Skip {
-    pub const NAMES: [&'static str; 14] = [
+    pub const NAMES: [&'static str; 15] = [
         "array",
         "arrow",
         "beside",
@@ -84,6 +86,7 @@ impl Skip {
         "replace",
         "send",
         "try",
+        "try_beside",
         "try_value",
         "value",
     ];
@@ -104,6 +107,7 @@ impl Skip {
                 "replace" => skip.replace = true,
                 "send" => skip.send = true,
                 "try" => skip.try_ = true,
+                "try_beside" => skip.try_beside = true,
                 "try_value" => skip.try_value = true,
                 "value" => skip.value = true,
                 _ => return Err(format!("random_skip: unknown part {name:?}")),
@@ -490,10 +494,11 @@ impl Writer {
             .unwrap_or(owner);
         let write = self.random.below(3) == 0;
         let bound = self.random.below(3) != 0;
-        let choice = match !self.skip.try_value && self.random.below(3) == 0 {
-            true => self.tried_beside(scope, owner, of),
-            false => self.value(scope, owner, true),
-        };
+        let choice =
+            match !(self.skip.try_value || self.skip.try_beside) && self.random.below(3) == 0 {
+                true => self.tried_beside(scope, owner, of),
+                false => self.value(scope, owner, true),
+            };
         let name = self.declare(if write {
             Kind::WriteLoan
         } else {
