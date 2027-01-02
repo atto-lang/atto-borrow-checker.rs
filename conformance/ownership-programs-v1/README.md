@@ -1,7 +1,7 @@
 # Shared ownership programs
 
-90 small programs that ask every Atto compiler the same ownership questions:
-44 valid ones and 46 that must be rejected. Each case has one expected verdict.
+100 small programs that ask every Atto compiler the same ownership questions:
+48 valid ones and 52 that must be rejected. Each case has one expected verdict.
 The body of `main`, or of an actor's `receive`, is written once, with placeholders for the operations that
 compilers still spell differently:
 
@@ -19,7 +19,9 @@ compilers still spell differently:
 `mail` can also be the operand of another operation, as in `<<take mail>>`. A case that
 uses it is the body of a `receive`, and `main` is empty.
 
-`programs.json` holds the cases and the spellings. The `spec` dialect is the
+`programs.json` holds the cases and the spellings. A program gets a method
+or a helper only if it uses it. `null` means that the compiler lacks it: `rs` and `llvm` have
+no class with an object in a field (`Pair`). The `spec` dialect is the
 call syntax of atto-spec. It checks this repository's source rules. The `cranelift`
 dialect is for the frontend that compiles general actors. atto-source.llvm has a
 copy of it next to its C++ one, so two compilers run there: `llvm` is the C++ one,
@@ -74,7 +76,8 @@ argument is an `if` or `match` that may use the same object), `for` (loops with 
 an object), `loan`, `jump` (`break` and `continue`), `leave` (a
 loop that always ends with `break` in its first run, or that moves an outer object and then
 leaves; a compiler that assumes every loop can repeat rejects safe ones), `mail` (received objects),
-`match`, `replace` (a new value for a variable), `send`, `try` or `value` (`if` and `match` that give a value).
+`match`, `replace` (a new value for a variable), `send`, `try`, `try_value` (`try … end`,
+which gives a value) or `value` (`if` and `match` that give a value).
 
 To look at a failing program, open `out-rs/random/programs/<case>.atto`. If the
 compiler is wrong, add a short version of it to `programs.json`.

@@ -121,10 +121,11 @@ fn the_corpus_is_balanced_and_names_real_compilers() {
     };
     // The cases in which an actor is sent an object. The C++ compiler also refuses every
     // `susp` declaration (8 cases), and has no `<-` (1 case).
+    // It and `rs` have no class with an object in a field (5 cases).
     for (dialect, count) in [
         ("java", 0),
-        ("llvm", 28),
-        ("rs", 19),
+        ("llvm", 33),
+        ("rs", 24),
         ("cranelift", 0),
         ("net", 0),
     ] {
@@ -330,6 +331,10 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
         assert!(uses("break;") && uses("continue;") && uses("for (let int n"));
         let arrows = dialect != "llvm";
         assert_eq!(uses("set c") && uses("<<bind "), arrows);
+        let has_value = !["llvm", "rs"].contains(&dialect);
+        for text in ["set k <- try", "catch (Error e", "finally"] {
+            assert_eq!(uses(text), has_value, "{text}");
+        }
         let sends = ["java", "cranelift"].contains(&dialect);
         assert_eq!(uses("<<send "), sends);
         assert_eq!(uses("<<send mail>>"), sends);
@@ -350,9 +355,11 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
         }
         for line in programs.cases.iter().flat_map(|case| &case.main) {
             // atto-spec chapter 27: an arm of a value `if` is pure.
-            let arms = line.split_once("if k > ").map_or("", |(_, rest)| rest);
-            let value = arms.contains(" then ");
-            assert!(!value || !arms.contains("lend_mut"), "{line}");
+            for start in line.split("if k > ").skip(1) {
+                let arms = start.split_once(" fi").map_or("", |(arms, _)| arms);
+                let value = arms.contains(" then ");
+                assert!(!value || !arms.contains("lend_mut"), "{line}");
+            }
         }
         for case in &programs.cases {
             let text = render(&programs, dialect, case).unwrap();
