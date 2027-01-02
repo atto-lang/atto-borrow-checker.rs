@@ -27,7 +27,7 @@ const SIGNATURES: &str = "decisions/2026-12-31-ownership-operators-call-site-onl
 pub const SOURCE: &[Entry] = &[
     Entry {
         code: "E_BORROW",
-        title: "Loans overlap, or a read-only parameter is given ownership",
+        title: "Loans overlap or a read-only loan is used to write or transfer",
         detail: "A loan made for a call lasts until the call returns, and arguments run in source order. An owner that is already lent to an earlier argument cannot be moved or lent for writing by a later one. `take!` also needs a parameter marked `mut` or `rebind`; a plain `T x` is a read loan.",
         wrong: "fnc read(Item x): int { return x.id; }\nread(take! item);",
         right: "read(item);",
@@ -59,7 +59,7 @@ pub const SOURCE: &[Entry] = &[
     },
     Entry {
         code: "E_OWNERSHIP",
-        title: "A parameter that is moved needs ownership",
+        title: "A call or implementation violates a parameter transfer contract",
         detail: "A function that moves an incoming value cannot be called with a loan. Transfer the value and stop using the original binding.",
         wrong: "fnc relay(mut Item x): void { send(take! x); }\nrelay(borrow! item);",
         right: "relay(take! item);",

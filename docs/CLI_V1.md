@@ -35,7 +35,11 @@ JSON output says which one ran in `summary.assurance`: `source-rules` or `canoni
 
 `check` covers actor receive bodies as well as functions. For an explicit relative `import module` ending in `.atto`, the CLI can read a unique public function in a single module of the same package. A direct `take!` of a whole incoming parameter requires a transfer at the call. Read-only parameters still accept ordinary implicit loans.
 
-The source pass considers at most 32 direct imports per file. It skips links, other packages and unresolved or ambiguous calls. It does not recurse through dependencies or add imported files to the report. Stdin has no package context. Use typed MIR to check control flow and ownership facts beyond this lexical analysis.
+For simple class parameters, a read loan cannot be forwarded as an owner and `rebind` alone does not permit a field write. The checker tracks an explicit local loan until its last use on a straight-line path. It also diagnoses a writable loan from a fresh local owner when the callee uses that parameter after an `await`.
+
+A call through a declared interface uses its signature. A `rebind` parameter requires a transfer even if one implementation only reads the value. Conversely, an implementation cannot keep a `mut` parameter that the interface lets callers lend. These checks require locally visible, unambiguous declarations and simple parameter types.
+
+The source pass considers at most 32 direct imports per file. It skips links, other packages and unresolved or ambiguous calls. It does not recurse through dependencies or add imported files to the report. Stdin has no package context. Use typed MIR to check control flow, pinning, projections and ownership facts beyond this lexical analysis.
 
 A directory is searched for `.atto` files in a stable order. Hidden folders, `target` and `node_modules` are skipped and links are not followed. A directory without `.atto` files is an error, so a wrong path cannot look like a clean project.
 
@@ -83,7 +87,8 @@ For `verify-mir`, line and column are the block and operation, counted from 1. B
 | `E_BORROW_MUT_REQUIRED` | A new owner is passed bare to a `mut` parameter |
 | `E_BORROW` | `take! x` targets a read-only parameter, or loans in one call overlap |
 | `E_MOVED` | A binding is used after `take!` on the same path |
-| `E_OWNERSHIP` | The callee moves a parameter that the caller only lent |
+| `E_OWNERSHIP` | The call lends where transfer is required, or an implementation keeps a parameter that may be lent |
+| `E_SUSPEND_WITH_LIVE_LOAN` | A writable call loan is still live after a suspension |
 | `E_SOURCE_BUDGET` | The file nests too deeply to finish the ownership rules |
 | `E_UNBALANCED_DELIMITER`, `E_UNTERMINATED_STRING`, `E_UNTERMINATED_COMMENT` | The file cannot be read as tokens |
 | `W_UNUSED_BINDING` | A local `let` or `var` is never used |
