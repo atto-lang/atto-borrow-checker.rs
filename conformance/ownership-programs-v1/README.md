@@ -105,7 +105,7 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 | cranelift | 90 | 0 | 0 | 0 |
 | llvm-actors | 90 | 0 | 0 | 0 |
 | rs-nominal | 76 | 14 | 0 | 0 |
-| net | 14 | 71 | 0 | 5 |
+| net | 15 | 70 | 0 | 5 |
 
 19 gaps are the cases in which an actor is sent an object. java refuses to let an
 actor use a class from its own file, and the C++ compiler has no general actors. java rejects 4 valid cases, listed under
@@ -127,7 +127,7 @@ Random programs, seed 1, 1,000 each:
 | cranelift | 1,000 | 959 | nothing |
 | llvm-actors | 1,000 | 625 | nothing |
 | rs-nominal | 1,000 | 380 | nothing |
-| net | 1,000 | 0 | named loans |
+| net | 1,000 | 2 | named loans |
 
 The rows need atto-source.llvm daa364c893, atto-source.java d5f9fa9f,
 atto-source.rs with [#2584](https://github.com/atto-lang/atto-source.rs/pull/2584)
