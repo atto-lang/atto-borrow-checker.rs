@@ -68,7 +68,8 @@ way, a compiler may assume that any statement in a `try` can throw, and that an 
 can pass a `catch`.
 
 A dialect lists parts that its compiler does not support yet under
-`random_skip`, each with a reason: `arrow`, `loan`, `jump` (`break` and `continue`), `leave` (a
+`random_skip`, each with a reason: `arrow`, `beside` (a call that lends an object and whose next
+argument is an `if` or `match` that may use the same object), `loan`, `jump` (`break` and `continue`), `leave` (a
 loop that always ends with `break` in its first run, or that moves an outer object and then
 leaves; a compiler that assumes every loop can repeat rejects safe ones), `mail` (received objects),
 `match`, `replace` (a new value for a variable), `send`, `try` or `value` (`if` and `match` that give a value).

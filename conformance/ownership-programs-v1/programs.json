@@ -38,6 +38,8 @@
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",
         "both": "fnc both(C a, C b): int { return a.x + b.y; }",
+        "beside": "fnc beside(C c, int n): int { return c.x + n; }",
+        "beside_mut": "fnc beside_mut(mut C c, int n): int { c.x = c.x + n; return c.x; }",
         "bump": "fnc bump(mut C c): int { c.x = c.x + 1; return c.x; }",
         "mixed": "fnc mixed(mut C a, C b): int { a.x = b.y; return a.x; }",
         "mixed_rev": "fnc mixed_rev(C a, mut C b): int { b.x = a.y; return b.x; }",
@@ -62,6 +64,8 @@
       "helpers": {
         "look": "fnc look(borrow C c): int { return c.x; }",
         "both": "fnc both(borrow C a, borrow C b): int { return a.x + b.y; }",
+        "beside": null,
+        "beside_mut": null,
         "bump": "fnc bump(borrow mut C c): int { c.x = c.x + 1; return c.x; }",
         "mixed": "fnc mixed(borrow mut C a, borrow C b): int { a.x = b.y; return a.x; }",
         "mixed_rev": "fnc mixed_rev(borrow C a, borrow mut C b): int { b.x = a.y; return b.x; }",
@@ -78,6 +82,7 @@
         "send": "general actors go through the frontend that the cranelift dialect tests",
         "arrow": "`a <- b` does not borrow an object yet",
         "try": "the C++ compiler supports `try` only in a few fixed forms",
+        "beside": "it has no such value for an argument yet; see `value`",
         "value": "a value `if` cannot choose an object or move one in a single arm, and there is no `match`"
       }
     },
@@ -96,6 +101,8 @@
       "helpers": {
         "look": "fnc look(rebind C c): int { return c.x; }",
         "both": "fnc both(rebind C a, rebind C b): int { return a.x + b.y; }",
+        "beside": null,
+        "beside_mut": null,
         "bump": "fnc bump(mut C c): int { c.x = c.x + 1; return c.x; }",
         "mixed": "fnc mixed(mut C a, rebind C b): int { a.x = b.y; return a.x; }",
         "mixed_rev": "fnc mixed_rev(rebind C a, mut C b): int { b.x = a.y; return b.x; }",
@@ -108,6 +115,7 @@
         "leave": "it assumes that every loop can repeat",
         "mail": "not written for this compiler yet",
         "send": "not written for this compiler yet",
+        "beside": "it has no such value for an argument yet; see `value`",
         "value": "an arm of a value `if` cannot call a function or move an object, and `match` is not supported"
       }
     },
@@ -126,6 +134,8 @@
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",
         "both": "fnc both(C a, C b): int { return a.x + b.y; }",
+        "beside": "fnc beside(C c, int n): int { return c.x + n; }",
+        "beside_mut": "fnc beside_mut(mut C c, int n): int { c.x = c.x + n; return c.x; }",
         "bump": "fnc bump(mut C c): int { c.x = c.x + 1; return c.x; }",
         "mixed": "fnc mixed(mut C a, C b): int { a.x = b.y; return a.x; }",
         "mixed_rev": "fnc mixed_rev(C a, mut C b): int { b.x = a.y; return b.x; }",
@@ -162,6 +172,8 @@
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",
         "both": "fnc both(C a, C b): int { return a.x + b.y; }",
+        "beside": "fnc beside(C c, int n): int { return c.x + n; }",
+        "beside_mut": "fnc beside_mut(mut C c, int n): int { c.x = c.x + n; return c.x; }",
         "bump": "fnc bump(mut C c): int { c.x = c.x + 1; return c.x; }",
         "mixed": "fnc mixed(mut C a, C b): int { a.x = b.y; return a.x; }",
         "mixed_rev": "fnc mixed_rev(C a, mut C b): int { b.x = a.y; return b.x; }",

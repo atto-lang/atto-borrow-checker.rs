@@ -57,13 +57,17 @@ pub struct Skip {
     pub mail: bool,
     /// `if` and `match` that give a value.
     pub value: bool,
+    /// An `if` or `match` that is one argument of a call, beside an object that
+    /// the call borrows.
+    pub beside: bool,
     /// Code that is right only because it always leaves the loop it is in.
     pub leave: bool,
 }
 
 impl Skip {
-    pub const NAMES: [&'static str; 10] = [
-        "arrow", "jump", "leave", "loan", "mail", "match", "replace", "send", "try", "value",
+    pub const NAMES: [&'static str; 11] = [
+        "arrow", "beside", "jump", "leave", "loan", "mail", "match", "replace", "send", "try",
+        "value",
     ];
 
     pub fn of<'a>(names: impl Iterator<Item = &'a str>) -> Result<Skip, String> {
@@ -71,6 +75,7 @@ impl Skip {
         for name in names {
             match name {
                 "arrow" => skip.arrow = true,
+                "beside" => skip.beside = true,
                 "loan" => skip.loan = true,
                 "mail" => skip.mail = true,
                 "jump" => skip.jump = true,
@@ -167,6 +172,14 @@ enum Stmt {
         limit: Option<u64>,
         arms: Vec<Vec<Stmt>>,
     },
+    /// A call whose first argument lends an object and whose second one is an
+    /// `if` or `match`. The parts are the loan, under a name that is not in the
+    /// program, the choice, and the use of the loan by the call. With `bound`,
+    /// the arms of an `if` declare a name of their own first.
+    Beside {
+        parts: Vec<Stmt>,
+        bound: bool,
+    },
     While(Var, Vec<Stmt>),
     /// `try`, its `catch` block and its `finally` block. An empty last block
     /// means that there is no `finally`.
@@ -261,14 +274,14 @@ impl Writer {
     /// An `if` or `match` that gives a number, or an owner for a new variable.
     /// atto-spec chapter 27: nothing in a value `if` may change anything. It may
     /// move an owner.
-    fn value(&mut self, scope: &mut Vec<Var>, owner: Var) -> Stmt {
+    fn value(&mut self, scope: &mut Vec<Var>, owner: Var, number: bool) -> Stmt {
         let limit = (self.skip.match_ || self.random.below(2) == 0)
             .then(|| 1 + self.random.below(6) as u64);
         let count = match limit {
             Some(_) => 2,
             None => 2 + self.random.below(2),
         };
-        let into = (self.random.below(3) == 0).then(|| self.declare(Kind::Owner));
+        let into = (!number && self.random.below(3) == 0).then(|| self.declare(Kind::Owner));
         let arms = (0..count)
             .map(|_| {
                 let from = self
@@ -294,6 +307,23 @@ impl Writer {
             .collect();
         scope.extend(into);
         return Stmt::Value { into, limit, arms };
+    }
+
+    /// A call that borrows an object while another argument makes a choice.
+    fn beside(&mut self, scope: &mut Vec<Var>, owner: Var) -> Stmt {
+        let of = self
+            .pick(scope, |kind| kind == Kind::Owner)
+            .unwrap_or(owner);
+        let write = self.random.below(3) == 0;
+        let bound = self.random.below(3) != 0;
+        let choice = self.value(scope, owner, true);
+        let name = self.declare(if write {
+            Kind::WriteLoan
+        } else {
+            Kind::ReadLoan
+        });
+        let parts = vec![Stmt::Loan { name, of, write }, choice, Stmt::Read(name)];
+        return Stmt::Beside { parts, bound };
     }
 
     /// A `finally` block for every third `try`, and an empty one for the rest.
@@ -334,8 +364,13 @@ impl Writer {
                 out.push(Stmt::Send(owner));
                 continue;
             }
+            if !self.skip.beside && self.random.below(12) == 0 {
+                let statement = self.beside(&mut scope, owner);
+                out.push(statement);
+                continue;
+            }
             if !self.skip.value && self.random.below(10) == 0 {
-                let statement = self.value(&mut scope, owner);
+                let statement = self.value(&mut scope, owner, false);
                 out.push(statement);
                 continue;
             }
@@ -572,6 +607,7 @@ impl<'a> Graph<'a> {
                     let arms: Vec<&[Stmt]> = arms.iter().map(Vec::as_slice).collect();
                     at = self.arms(&arms, at, exits)?;
                 }
+                Stmt::Beside { parts, .. } => at = self.block(parts, at, exits)?,
                 Stmt::While(_, body) => {
                     let test = self.add(None, &[at]);
                     let exit = self.add(None, &[test]);
@@ -664,7 +700,7 @@ fn declared(block: &[Stmt], out: &mut Vec<Var>) {
             }
             Stmt::Match(arms) => arms.iter().for_each(|arm| declared(arm, out)),
             Stmt::Value { into, .. } => out.extend(into),
-            Stmt::While(_, body) => declared(body, out),
+            Stmt::While(_, body) | Stmt::Beside { parts: body, .. } => declared(body, out),
             Stmt::Try(body, handler, last) => {
                 declared(body, out);
                 declared(handler, out);
@@ -883,6 +919,7 @@ fn step(
         Stmt::If(..)
         | Stmt::Match(..)
         | Stmt::Value { .. }
+        | Stmt::Beside { .. }
         | Stmt::While(..)
         | Stmt::Try(..)
         | Stmt::Throw
@@ -903,6 +940,7 @@ fn moves_outer_owner(block: &[Stmt], first_inner: Option<Var>) -> bool {
         Stmt::Match(arms) | Stmt::Value { arms, .. } => {
             arms.iter().any(|arm| moves_outer_owner(arm, first_inner))
         }
+        Stmt::Beside { parts, .. } => moves_outer_owner(parts, first_inner),
         // Variables are numbered in order, so those after the counter are inner.
         Stmt::While(counter, body) => moves_outer_owner(body, Some(*counter)),
         Stmt::Try(body, handler, last) => [body, handler, last]
@@ -990,7 +1028,9 @@ fn moved_and_filled(block: &[Stmt], gone: &mut BTreeSet<Var>, filled: &mut BTree
                     moved_and_filled(arm, gone, filled);
                 }
             }
-            Stmt::While(_, body) => moved_and_filled(body, gone, filled),
+            Stmt::While(_, body) | Stmt::Beside { parts: body, .. } => {
+                moved_and_filled(body, gone, filled);
+            }
             Stmt::Try(body, handler, last) => {
                 for block in [body, handler, last] {
                     moved_and_filled(block, gone, filled);
@@ -1068,7 +1108,7 @@ fn can_stay_in_mail(block: &[Stmt]) -> bool {
         Stmt::Match(arms) | Stmt::Value { arms, .. } => {
             arms.iter().all(|arm| can_stay_in_mail(arm))
         }
-        Stmt::While(_, body) => can_stay_in_mail(body),
+        Stmt::While(_, body) | Stmt::Beside { parts: body, .. } => can_stay_in_mail(body),
         Stmt::Try(body, handler, last) => [body, handler, last].iter().all(|b| can_stay_in_mail(b)),
         Stmt::Write(var) | Stmt::Replace(var) => *var != 0,
         Stmt::Method { on, .. } => *on != 0,
@@ -1082,6 +1122,25 @@ fn can_stay_in_mail(block: &[Stmt]) -> bool {
         }
         _ => true,
     });
+}
+
+/// An `if` or a `match` that gives a value.
+fn choice(limit: Option<u64>, arms: &[String]) -> String {
+    let Some(limit) = limit else {
+        let last = arms.len() - 1;
+        let arms: Vec<String> = arms
+            .iter()
+            .enumerate()
+            .map(|(index, arm)| {
+                if index == last {
+                    return format!("on _ -> {arm}");
+                }
+                return format!("on {} -> {arm}", index + 1);
+            })
+            .collect();
+        return format!("match k over {} end", arms.join(" "));
+    };
+    return format!("if k > {limit} then {} fi", arms.join(" else "));
 }
 
 fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out: &mut Vec<String>) {
@@ -1146,22 +1205,31 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
             Stmt::Read(_) | Stmt::Method { .. } | Stmt::Call(..) => {
                 format!("set k <- {};", value(statement))
             }
+            Stmt::Beside { parts, bound } => {
+                let [Stmt::Loan { of, write, .. }, Stmt::Value { limit, arms, .. }, _] = &parts[..]
+                else {
+                    unreachable!("a call with a loan and a choice");
+                };
+                let arms: Vec<String> = arms
+                    .iter()
+                    .map(|arm| match *bound && limit.is_some() {
+                        true => format!("val int j = 1; {} + j", value(&arm[0])),
+                        false => value(&arm[0]),
+                    })
+                    .collect();
+                let (helper, operation) = match write {
+                    true => ("beside_mut", "lend_mut"),
+                    false => ("beside", "lend"),
+                };
+                let chosen = choice(*limit, &arms);
+                format!(
+                    "set k <- k + {helper}(<<{operation} {}>>, {chosen});",
+                    name(of)
+                )
+            }
             Stmt::Value { into, limit, arms } => {
                 let arms: Vec<String> = arms.iter().map(|arm| value(&arm[0])).collect();
-                let chosen = match limit {
-                    Some(limit) => format!("if k > {limit} then {} fi", arms.join(" else ")),
-                    None => {
-                        let last = arms.len() - 1;
-                        let arms = arms.iter().enumerate().map(|(index, arm)| {
-                            if index == last {
-                                return format!("on _ -> {arm}");
-                            }
-                            return format!("on {} -> {arm}", index + 1);
-                        });
-                        let arms: Vec<String> = arms.collect();
-                        format!("match k over {} end", arms.join(" "))
-                    }
-                };
+                let chosen = choice(*limit, &arms);
                 match into {
                     Some(into) => format!("let mut C {} = {chosen};", name(into)),
                     None => format!("set k <- {chosen};"),
@@ -1628,6 +1696,40 @@ mod tests {
         let body = vec![inner, Stmt::Replace(0)];
         let program = vec![Stmt::New(0), Stmt::Try(body, vec![], vec![]), Stmt::Read(0)];
         assert_eq!(judged(&program), None);
+    }
+
+    #[test]
+    fn a_call_borrows_while_another_argument_makes_a_choice() {
+        let call = |write: bool, arm: Stmt, after: Stmt| {
+            let arms = vec![vec![arm], vec![Stmt::Read(1)]];
+            let choice = Stmt::Value {
+                into: None,
+                limit: Some(1),
+                arms,
+            };
+            let loan = Stmt::Loan {
+                name: 2,
+                of: 0,
+                write,
+            };
+            let parts = vec![loan, choice, Stmt::Read(2)];
+            let bound = true;
+            return judged(&[
+                Stmt::New(0),
+                Stmt::New(1),
+                Stmt::Beside { parts, bound },
+                after,
+            ]);
+        };
+        let eat = |var| Stmt::Call(6, vec![var]);
+        assert_eq!(call(false, Stmt::Read(0), Stmt::Write(0)), Some(None));
+        assert_eq!(
+            call(true, Stmt::Read(0), Stmt::Read(1)),
+            Some(Some(CONFLICT))
+        );
+        assert_eq!(call(false, eat(0), Stmt::Read(1)), Some(Some(CONFLICT)));
+        assert_eq!(call(false, eat(1), Stmt::Read(0)), Some(None));
+        assert_eq!(call(false, eat(1), Stmt::Read(1)), Some(Some(MOVED)));
     }
 
     #[test]
