@@ -112,7 +112,6 @@
         "eat_and_look": "fnc eat_and_look(rebind C a, rebind C b): int { return a.x + b.y; }"
       },
       "random_skip": {
-        "leave": "it assumes that every loop can repeat",
         "mail": "not written for this compiler yet",
         "send": "not written for this compiler yet",
         "beside": "it has no such value for an argument yet; see `value`",
@@ -151,7 +150,6 @@
         "ok-move-after-loan-in-branch": "a named loan lasts until the end of its scope, not until its last use"
       },
       "random_skip": {
-        "leave": "it assumes that every loop can repeat",
         "mail": "an actor may not use a class from its own file, and these programs are one file",
         "send": "an actor may not use a class from its own file, and these programs are one file",
         "loan": "a named loan lasts until the end of its scope, not until its last use"
