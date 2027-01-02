@@ -1,7 +1,7 @@
 # Shared ownership programs
 
-76 small programs that ask every Atto compiler the same ownership questions:
-36 valid ones and 40 that must be rejected. Each case has one expected verdict.
+84 small programs that ask every Atto compiler the same ownership questions:
+40 valid ones and 44 that must be rejected. Each case has one expected verdict.
 The body of `main`, or of an actor's `receive`, is written once, with placeholders for the operations that
 compilers still spell differently:
 
@@ -97,18 +97,22 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
-| java | 39 | 14 | 19 | 4 |
-| llvm | 57 | 0 | 19 | 0 |
-| rs | 51 | 6 | 19 | 0 |
+| java | 39 | 22 | 19 | 4 |
+| llvm | 57 | 0 | 27 | 0 |
+| rs | 51 | 14 | 19 | 0 |
 | cranelift | 76 | 0 | 0 | 0 |
 | llvm-actors | 63 | 13 | 0 | 0 |
 | rs-nominal | 63 | 13 | 0 | 0 |
 
-The 19 gaps are the cases in which an actor is sent an object. java refuses to let an
+19 gaps are the cases in which an actor is sent an object. java refuses to let an
 actor use a class from its own file, and the C++ compiler has no general actors. java rejects 4 valid cases, listed under
-`known`; no compiler accepts a program that must be rejected. The 6 rs cases
+`known`; no compiler accepts a program that must be rejected. 6 of the rs cases
 without a graph are rejected inside a loop body: the export stops at the error,
 and a graph that stops there cannot say whether the loop repeats.
+
+The 8 cases named `*-suspend-*` wait with `await` while a value is owned or lent. rs
+and java export no graph for a function that waits. The C++ compiler refuses every
+`susp` declaration, so it cannot be asked.
 
 Random programs, seed 1, 1,000 each:
 
