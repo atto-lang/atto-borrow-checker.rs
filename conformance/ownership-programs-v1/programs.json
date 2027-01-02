@@ -226,8 +226,7 @@
         "ok-mail-take-after-loan": "a named loan lasts until the end of its scope, not until its last use"
       },
       "random_skip": {
-        "loan": "a named loan lasts until the end of its scope, not until its last use",
-        "try_beside": "a `try … end` after a lent argument has to be bound to a local first"
+        "loan": "a named loan lasts until the end of its scope, not until its last use"
       }
     }
   },

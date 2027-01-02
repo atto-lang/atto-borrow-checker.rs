@@ -74,8 +74,8 @@ argument is an `if` or `match` that may use the same object), `for` (loops with 
 an object), `loan`, `jump` (`break` and `continue`), `leave` (a
 loop that always ends with `break` in its first run, or that moves an outer object and then
 leaves; a compiler that assumes every loop can repeat rejects safe ones), `mail` (received objects),
-`match`, `replace` (a new value for a variable), `send`, `try`, `try_beside` (the same as `beside`
-with `try … end`), `try_value` (`try … end`, which gives a value) or `value` (`if` and `match` that give a value).
+`match`, `replace` (a new value for a variable), `send`, `try`, `try_value` (`try … end`,
+which gives a value) or `value` (`if` and `match` that give a value).
 
 To look at a failing program, open `out-rs/random/programs/<case>.atto`. If the
 compiler is wrong, add a short version of it to `programs.json`.
