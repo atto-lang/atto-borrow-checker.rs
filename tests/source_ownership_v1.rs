@@ -39,6 +39,32 @@ fn main_with(body: &str) -> String {
 }
 
 #[test]
+fn actor_receives_check_local_calls_and_move_use_without_module_resolution() {
+    let turn = |body: &str| {
+        format!("define actor Worker as receive(ActorMail<int> message): void {{ val x = load(message.value); {body} }} end")
+    };
+    one(
+        &turn("consume(mut x);"),
+        "E_CALLSITE_MUT_REQUIRES_BORROW",
+        1,
+    );
+    one(&turn("consume(take! x); x.close();"), "E_MOVED", 1);
+    silent(&turn("read(x); read(borrow! x); consume(take! x);"));
+    silent("fnc body(): void { process.receive(mut self); }");
+}
+
+#[test]
+fn only_moving_the_incoming_whole_value_requires_transfer() {
+    let caller = |body: &str| {
+        format!("fnc forward(rebind Box b): void {{ {body} }}\nfnc caller(Box x): void {{ forward(borrow! x); }}")
+    };
+    one(&caller("send(take! b);"), "E_OWNERSHIP", 2);
+    silent(&caller("read(b);"));
+    silent(&caller("send(take! b.child);"));
+    silent(&caller("set b <- new Box(); send(take! b);"));
+}
+
+#[test]
 fn ownership_operators_are_rejected_in_every_kind_of_signature() {
     for (declaration, advice) in [
         ("fnc f(borrow! Box b): int { return 1; }", "`T x`"),

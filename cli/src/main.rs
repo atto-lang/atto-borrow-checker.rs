@@ -25,7 +25,7 @@ use std::time::{Instant, SystemTime};
 
 use atto_borrow_checker::conformance_v1::{verdict_for_mir, Verdict};
 use atto_borrow_checker::source_precheck_v1::{
-    check_source_with, Finding, Severity, SourceOptions, MAX_SOURCE_BYTES,
+    check_source_with_modules, Finding, Severity, SourceOptions, MAX_SOURCE_BYTES,
 };
 use atto_borrow_checker::wire_v1::{decode_mir, parse_json, write_json, Json, MAX_DOCUMENT_BYTES};
 
@@ -51,8 +51,10 @@ fn check(run: &Invocation) -> Result<Report, String> {
     let mut files = Vec::new();
     for path in collect::expand(&run.inputs)? {
         let source = collect::read_bounded(&path, MAX_SOURCE_BYTES, "source")?;
-        let findings = check_source_with(&source, options)
-            .ok_or_else(|| format!("{path}: source exceeds {MAX_SOURCE_BYTES} byte limit"))?;
+        let findings = check_source_with_modules(&source, options, |relative| {
+            collect::relative_module(&path, relative, MAX_SOURCE_BYTES)
+        })
+        .ok_or_else(|| format!("{path}: source exceeds {MAX_SOURCE_BYTES} byte limit"))?;
         let name = if path == "-" {
             run.stdin_name.clone()
         } else {

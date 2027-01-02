@@ -58,6 +58,14 @@ pub const SOURCE: &[Entry] = &[
         spec: "spec/04-ownership-and-memory.md",
     },
     Entry {
+        code: "E_OWNERSHIP",
+        title: "A parameter that is moved needs ownership",
+        detail: "A function that moves an incoming value cannot be called with a loan. Transfer the value and stop using the original binding.",
+        wrong: "fnc relay(mut Item x): void { send(take! x); }\nrelay(borrow! item);",
+        right: "relay(take! item);",
+        spec: CALLS,
+    },
+    Entry {
         code: "E_OWNERSHIP_OPERATOR_IN_SIGNATURE",
         title: "Ownership operators are written at call sites only",
         detail: "`borrow!`, `take!`, `share!`, `copy!` and `move!` cannot appear in a parameter or result type. Use `mut`, `rebind` or `byval`. Pass --allow-legacy-syntax while the code is pinned to a compiler that needs the older form.",

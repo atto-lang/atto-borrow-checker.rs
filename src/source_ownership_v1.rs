@@ -1,11 +1,11 @@
-//! Source-level ownership rules that one `.atto` file is enough to decide.
+//! Source-level ownership rules for a file and its direct module contracts.
 //!
 //! The rules follow atto-spec: ownership operators are written at call sites
 //! only (`decisions/2026-12-31-ownership-operators-call-site-only.md`) and
 //! `language/implicit-argument-borrow-v1.md` gives the call contract.
 //!
 //! This is a lexical pass, not a proof. It reports a finding only when the
-//! callee has exactly one declaration in the file, the binding has exactly one
+//! callee has one known declaration, the binding has exactly one
 //! declaration in the callable, and control flow cannot change the answer.
 //! Everything else is left to the compiler's own checker and to `verify-mir`,
 //! so silence here never means that a program is safe.
@@ -25,6 +25,8 @@ pub const BORROW_MUT_REQUIRED: &str = "E_BORROW_MUT_REQUIRED";
 pub const BORROW: &str = "E_BORROW";
 /// A binding is used after `take!` moved it.
 pub const MOVED: &str = "E_MOVED";
+/// A parameter moved in the callee requires transfer at the call.
+pub const OWNERSHIP: &str = "E_OWNERSHIP";
 
 /// The file nests too deeply to finish these rules in bounded time.
 pub const BUDGET: &str = "E_SOURCE_BUDGET";
@@ -143,6 +145,8 @@ fn items(tokens: &[Token], open: usize, close: usize, generics: bool) -> Vec<(us
 
 #[derive(Clone, Debug)]
 struct Formal {
+    /// The body transfers the whole incoming binding.
+    kept: bool,
     writable: bool,
     /// Accepts `take!`: marked `mut` or `rebind`, or written in the old form.
     consumes: bool,
@@ -170,23 +174,32 @@ fn formal(tokens: &[Token], (from, to): (usize, usize)) -> Formal {
     let writable = words().any(|name| name == "mut");
     let rebind = words().any(|name| name == "rebind");
     Formal {
+        kept: false,
         writable,
         consumes: writable || rebind || old,
         scalar: words().any(|name| SCALARS.contains(&name)),
     }
 }
 
-/// Callables introduced by `fnc`, `mtd`, `routine` or `constructor`.
+/// Functions, methods, constructors and actor receive turns.
 fn callables(tokens: &[Token], pair: &[Option<usize>], work: &Work) -> Vec<Callable> {
     let mut out: Vec<Callable> = Vec::new();
     for at in 0..tokens.len() {
         let Some(kind) = word(tokens, at)
-            .filter(|name| matches!(*name, "fnc" | "mtd" | "routine" | "constructor"))
+            .filter(|name| matches!(*name, "fnc" | "mtd" | "routine" | "constructor" | "receive"))
         else {
             continue;
         };
         // `x.fnc` and `import fnc x` are not declarations.
         if at > 0 && (mark(tokens, at - 1, '.') || word(tokens, at - 1) == Some("import")) {
+            continue;
+        }
+        // A call to a function named receive does not introduce a new scope.
+        if kind == "receive"
+            && !(mark(tokens, at + 1, '(')
+                && (word(tokens, at + 2) == Some("ActorMail")
+                    || (mark(tokens, at + 3, ':') && word(tokens, at + 4) == Some("ActorMail"))))
+        {
             continue;
         }
         // The parameter list is the last `(...)` before the result or body.
@@ -234,7 +247,7 @@ fn callables(tokens: &[Token], pair: &[Option<usize>], work: &Work) -> Vec<Calla
             .find(|next| ['{', ';', '}'].iter().any(|ch| mark(tokens, *next, *ch)))
             .filter(|next| mark(tokens, *next, '{'))
             .and_then(|open| Some((open, pair[open]?)));
-        out.push(Callable {
+        let mut callable = Callable {
             name: name.filter(|_| kind != "constructor"),
             params,
             body,
@@ -242,7 +255,9 @@ fn callables(tokens: &[Token], pair: &[Option<usize>], work: &Work) -> Vec<Calla
                 .into_iter()
                 .map(|range| formal(tokens, range))
                 .collect(),
-        });
+        };
+        mark_transfers(tokens, &mut callable, work);
+        out.push(callable);
     }
     // In source order, so that nested callables follow their parent.
     out.sort_by_key(|callable| callable.params);
@@ -435,6 +450,159 @@ fn bindings(tokens: &[Token], callable: &Callable) -> BTreeMap<String, (u32, boo
     out
 }
 
+/// Only a transfer of the incoming value proves that the caller must give it
+/// up. Do not infer this from a field move, a rebound name or an inner scope.
+fn mark_transfers(tokens: &[Token], callable: &mut Callable, work: &Work) {
+    let Some((open, close)) = callable.body else {
+        return;
+    };
+    if !callable.formals.iter().any(|part| part.consumes)
+        || !work.spend(close - open + callable.params.1 - callable.params.0)
+    {
+        return;
+    }
+    let scope = bindings(tokens, callable);
+    let mut formals = BTreeMap::new();
+    for ((from, to), formal) in items(tokens, callable.params.0, callable.params.1, true)
+        .into_iter()
+        .zip(&mut callable.formals)
+    {
+        if !formal.consumes || (from..to).any(|i| mark(tokens, i, '=')) {
+            continue;
+        }
+        let end = (from..to).find(|&i| mark(tokens, i, ':')).unwrap_or(to);
+        if let Some(name) = (from..end).rev().find_map(|i| word(tokens, i)) {
+            if scope.get(name).is_some_and(|entry| entry.0 == 1) {
+                formals.insert(name, formal);
+            }
+        }
+    }
+    for at in open + 1..close {
+        // A nested declaration or closure introduces new bindings which this
+        // lexical pass cannot distinguish from the incoming ones.
+        if mark(tokens, at, '|')
+            || matches!(word(tokens, at), Some("fnc" | "mtd" | "routine" | "define"))
+        {
+            break;
+        }
+        let Some(name) = word(tokens, at) else {
+            continue;
+        };
+        if mark(tokens, at - 1, '.') {
+            continue;
+        }
+        if mark(tokens, at + 1, '=') && !mark(tokens, at + 2, '=')
+            || mark(tokens, at + 1, '<') && mark(tokens, at + 2, '-')
+        {
+            formals.remove(name);
+        } else if at >= 2
+            && operator(tokens, at - 2) == Some("take")
+            && matches!(tokens[at + 1].kind, TokenKind::Mark(')' | ',' | ';'))
+        {
+            if let Some(formal) = formals.get_mut(name) {
+                formal.kept = true;
+            }
+        }
+    }
+}
+
+type Exports = BTreeMap<String, Option<Callable>>;
+struct Targets<'a> {
+    local: BTreeMap<&'a str, Option<&'a Callable>>,
+    modules: BTreeMap<String, Exports>,
+}
+
+/// Only direct public functions of one module count. In particular, a class
+/// method of the same name is not a contract for a module-qualified call.
+fn exports(tokens: &[Token], work: &Work) -> Option<Exports> {
+    let pair = partners(tokens);
+    let mut found = callables(tokens, &pair, work).into_iter().peekable();
+    let mut exported = Exports::new();
+    let mut depth = 0usize;
+    let mut module = false;
+    let mut at = 0;
+    while at < tokens.len() {
+        if mark(tokens, at, '{') {
+            at = pair[at]? + 1;
+            continue;
+        }
+        match word(tokens, at) {
+            Some("define") => {
+                if depth == 0 {
+                    if module
+                        || !(word(tokens, at + 1) == Some("pub")
+                            && word(tokens, at + 2) == Some("module")
+                            || at > 0
+                                && word(tokens, at - 1) == Some("pub")
+                                && word(tokens, at + 1) == Some("module"))
+                    {
+                        return None;
+                    }
+                    module = true;
+                }
+                depth += 1;
+            }
+            Some("end") if at == 0 || !mark(tokens, at - 1, '.') => depth = depth.checked_sub(1)?,
+            Some("fnc") if depth == 1 && at > 0 && word(tokens, at - 1) == Some("pub") => {
+                let params = at + 2;
+                while found.next_if(|f| f.params.0 < params).is_some() {}
+                if let Some(function) = found.next_if(|f| f.params.0 == params) {
+                    let name = function.name.clone()?;
+                    exported
+                        .entry(name)
+                        .and_modify(|entry| *entry = None)
+                        .or_insert(Some(function));
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    (module && depth == 0).then_some(exported)
+}
+
+fn direct_modules(
+    tokens: &[Token],
+    mut load: impl FnMut(&str) -> Option<String>,
+    work: &Work,
+) -> BTreeMap<String, Exports> {
+    let mut result = BTreeMap::new();
+    // Bound the extra work per input. No recursion into transitive imports.
+    let mut remaining = 32;
+    for line in tokens.windows(6) {
+        if word(line, 0) != Some("import")
+            || word(line, 1) != Some("module")
+            || word(line, 3) != Some("from")
+            || !mark(line, 5, ';')
+        {
+            continue;
+        }
+        let (Some(alias), TokenKind::Literal(path)) = (word(line, 2), &line[4].kind) else {
+            continue;
+        };
+        if let Some(previous) = result.get_mut(alias) {
+            *previous = Exports::new();
+            continue;
+        }
+        if remaining == 0 {
+            break;
+        }
+        remaining -= 1;
+        let Some(source) = load(path) else {
+            continue;
+        };
+        let Some((imported, errors)) = crate::source_precheck_v1::tokenize(&source) else {
+            continue;
+        };
+        if errors.is_empty() && work.spend(imported.len()) {
+            if let Some(public) = exports(&imported, work) {
+                result.insert(alias.to_owned(), public);
+            }
+        }
+    }
+    result
+}
+
 /// Index of the first token of the statement that contains `at`.
 fn statement_start(tokens: &[Token], at: usize, floor: usize) -> usize {
     (floor..at)
@@ -538,7 +706,7 @@ fn label(tokens: &[Token], colon: usize) -> bool {
 }
 
 /// Run the rules over a lexed file.
-pub(crate) fn check(tokens: &[Token]) -> Vec<Finding> {
+pub(crate) fn check(tokens: &[Token], load: impl FnMut(&str) -> Option<String>) -> Vec<Finding> {
     let work = Work(Cell::new(MAX_STEPS));
     let pair = partners(tokens);
     let found = callables(tokens, &pair, &work);
@@ -547,13 +715,17 @@ pub(crate) fn check(tokens: &[Token]) -> Vec<Finding> {
 
     // A callee is known when the file declares its name exactly once, in any
     // role: overloads, methods and imports of the same name are left alone.
-    let mut known: BTreeMap<&str, Option<usize>> = BTreeMap::new();
-    for (index, callable) in found.iter().enumerate() {
+    let mut known = Targets {
+        local: BTreeMap::new(),
+        modules: direct_modules(tokens, load, &work),
+    };
+    for callable in &found {
         if let Some(name) = &callable.name {
             known
+                .local
                 .entry(name)
                 .and_modify(|entry| *entry = None)
-                .or_insert(Some(index));
+                .or_insert(Some(callable));
         }
     }
 
@@ -571,11 +743,6 @@ pub(crate) fn check(tokens: &[Token]) -> Vec<Finding> {
             .map(|inner| (inner.params.0, inner.body.map_or(inner.params.1, |b| b.1)))
             .peekable();
         let once = |name: &str| scope.get(name).is_some_and(|(count, _)| *count == 1);
-        let fresh = |name: &str| {
-            scope
-                .get(name)
-                .is_some_and(|(count, new)| *count == 1 && *new)
-        };
         let mut at = body.0 + 1;
         while at < body.1 && work.spend(0) {
             // Callables inside this one get their own turn.
@@ -605,7 +772,7 @@ pub(crate) fn check(tokens: &[Token]) -> Vec<Finding> {
             }
             if mark(tokens, at, '(') {
                 if let Some(close) = pair[at].filter(|close| work.spend(close - at)) {
-                    call(tokens, &found, &known, at, close, &fresh, &mut out);
+                    call(tokens, &known, at, close, &scope, &mut out);
                 }
             }
             at += 1;
@@ -625,11 +792,10 @@ pub(crate) fn check(tokens: &[Token]) -> Vec<Finding> {
 
 fn call(
     tokens: &[Token],
-    found: &[Callable],
-    known: &BTreeMap<&str, Option<usize>>,
+    known: &Targets<'_>,
     open: usize,
     close: usize,
-    fresh: &dyn Fn(&str) -> bool,
+    scope: &BTreeMap<String, (u32, bool)>,
     out: &mut Vec<Finding>,
 ) {
     let Some(callee) = open
@@ -647,9 +813,19 @@ fn call(
         tokens.get(close + 1).map(|token| &token.kind),
         Some(TokenKind::Mark('(' | '{' | ':' | '-' | '=') | TokenKind::Word(_))
     );
-    let target = known.get(callee).copied().flatten().map(|at| &found[at]);
+    let target = if method {
+        open.checked_sub(3)
+            .filter(|&at| at == 0 || !mark(tokens, at - 1, '.'))
+            .and_then(|at| word(tokens, at))
+            .filter(|alias| !scope.contains_key(*alias))
+            .and_then(|alias| known.modules.get(alias))
+            .and_then(|module| module.get(callee))
+            .and_then(Option::as_ref)
+    } else {
+        known.local.get(callee).copied().flatten()
+    };
     if !declares || (target.is_some() && !method) {
-        for (from, to) in &parts {
+        for (index, (from, to)) in parts.iter().enumerate() {
             if word(tokens, *from) != Some("mut") {
                 continue;
             }
@@ -657,18 +833,25 @@ fn call(
             if let Some(name) =
                 word(tokens, place).filter(|name| place + 1 == *to && *name != "self")
             {
+                let transfers = target.is_some_and(|function| {
+                    function.formals.len() == parts.len() && function.formals[index].kept
+                });
+                let operator = if transfers { "take!" } else { "borrow!" };
                 out.push(finding(
                     &tokens[*from],
                     CALLSITE_MUT,
-                    format!("`mut` is not a call-site operator; write `{callee}(borrow! {name})`"),
+                    format!(
+                        "`mut` is not a call-site operator. Pass `{operator} {name}` to `{callee}`"
+                    ),
                 ));
             }
         }
     }
 
-    let Some(target) = target.filter(|_| !method) else {
+    let Some(target) = target else {
         return;
     };
+    let fresh = |name: &str| scope.get(name) == Some(&(1, true));
     let arguments: Vec<Option<Argument>> =
         parts.iter().map(|range| argument(tokens, *range)).collect();
     let positional = arguments.len() == target.formals.len()
@@ -686,7 +869,16 @@ fn call(
                     ),
                 ));
             }
-            if argument.usage == Use::Bare
+            if formal.kept && argument.usage != Use::Take && !formal.scalar {
+                out.push(finding(
+                    &tokens[argument.at],
+                    OWNERSHIP,
+                    format!(
+                        "`{callee}` moves this parameter; pass `take! {}`",
+                        argument.name
+                    ),
+                ));
+            } else if argument.usage == Use::Bare
                 && formal.writable
                 && !formal.scalar
                 && fresh(&argument.name)
