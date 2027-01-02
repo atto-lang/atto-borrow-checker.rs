@@ -119,8 +119,8 @@
         "loan": "val $1 = borrow! $2;",
         "loan_mut": "val $1 = borrow! mut $2;",
         "bind": "let mut C $1 <- $2;",
-        "mail": null,
-        "send": null
+        "mail": "mail.value",
+        "send": "sink.send(take! $1);"
       },
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",
@@ -141,8 +141,6 @@
         "ok-move-after-loan-in-branch": "a named loan lasts until the end of its scope, not until its last use"
       },
       "random_skip": {
-        "mail": "an actor may not use a class from its own file, and these programs are one file",
-        "send": "an actor may not use a class from its own file, and these programs are one file",
         "loan": "a named loan lasts until the end of its scope, not until its last use"
       }
     },
