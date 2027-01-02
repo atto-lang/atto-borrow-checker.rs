@@ -347,10 +347,14 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
             uses("set k <- if k >") && uses("set k <- match k over"),
             values
         );
-        let chosen = |line: &String| line.contains("if k > ") && line.contains(" then ");
+        for text in ["beside(<<lend ", "beside_mut(<<lend_mut "] {
+            assert_eq!(uses(&format!("set k <- k + {text}")), values, "{text}");
+        }
         for line in programs.cases.iter().flat_map(|case| &case.main) {
             // atto-spec chapter 27: an arm of a value `if` is pure.
-            assert!(!chosen(line) || !line.contains("lend_mut"), "{line}");
+            let arms = line.split_once("if k > ").map_or("", |(_, rest)| rest);
+            let value = arms.contains(" then ");
+            assert!(!value || !arms.contains("lend_mut"), "{line}");
         }
         for case in &programs.cases {
             let text = render(&programs, dialect, case).unwrap();
