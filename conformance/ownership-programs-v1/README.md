@@ -1,7 +1,7 @@
 # Shared ownership programs
 
-76 small programs that ask every Atto compiler the same ownership questions:
-36 valid ones and 40 that must be rejected. Each case has one expected verdict.
+90 small programs that ask every Atto compiler the same ownership questions:
+44 valid ones and 46 that must be rejected. Each case has one expected verdict.
 The body of `main`, or of an actor's `receive`, is written once, with placeholders for the operations that
 compilers still spell differently:
 
@@ -25,7 +25,8 @@ dialect is for the frontend that compiles general actors. atto-source.llvm has a
 copy of it next to its C++ one, so two compilers run there: `llvm` is the C++ one,
 and `llvm-actors` is the copy, which gets the `cranelift` programs. atto-source.rs also
 has a copy, in `nominal/`, and `rs-nominal` runs the programs on it. That copy comes from
-atto-source.llvm, so it is the last of the three to get a change.
+atto-source.llvm, so it is the last of the three to get a change. `net` has the same
+spelling as `cranelift`, and its own checker.
 
 ## Run it
 
@@ -35,9 +36,9 @@ conformance/ownership-programs-v1/run.sh llvm ../atto-source.llvm out-llvm --req
 
 The script builds the compiler's report tool (or uses `TOOL=<path>`), writes the
 programs, and compares the verdicts. It takes `rs`, `rs-nominal`, `llvm`,
-`llvm-actors`, `java` or `cranelift`. Status 0 means
+`llvm-actors`, `java`, `graal`, `cranelift` or `net`. Status 0 means
 as expected, 1 means a compiler disagrees, and 2 means the run did not happen.
-The workflow `shared-ownership-programs.yml` runs it for all six, and a compiler
+The workflow `shared-ownership-programs.yml` runs it for all eight, and a compiler
 repository can call that workflow for its own commits.
 
 To run the steps by hand, use `atto-borrow-conform render-programs` and
@@ -97,18 +98,23 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
-| java | 39 | 14 | 19 | 4 |
-| llvm | 57 | 0 | 19 | 0 |
-| rs | 51 | 6 | 19 | 0 |
-| cranelift | 76 | 0 | 0 | 0 |
-| llvm-actors | 63 | 13 | 0 | 0 |
-| rs-nominal | 63 | 13 | 0 | 0 |
+| java | 44 | 23 | 19 | 4 |
+| llvm | 62 | 0 | 28 | 0 |
+| rs | 55 | 16 | 19 | 0 |
+| cranelift | 90 | 0 | 0 | 0 |
+| llvm-actors | 90 | 0 | 0 | 0 |
+| rs-nominal | 76 | 14 | 0 | 0 |
+| net | 15 | 70 | 0 | 5 |
 
-The 19 gaps are the cases in which an actor is sent an object. java refuses to let an
+19 gaps are the cases in which an actor is sent an object. java refuses to let an
 actor use a class from its own file, and the C++ compiler has no general actors. java rejects 4 valid cases, listed under
-`known`; no compiler accepts a program that must be rejected. The 6 rs cases
+`known`; no compiler accepts a program that must be rejected. 8 of the rs cases
 without a graph are rejected inside a loop body: the export stops at the error,
 and a graph that stops there cannot say whether the loop repeats.
+
+The 8 cases named `*-suspend-*` wait with `await` while a value is owned or lent. rs
+and java export no graph for a function that waits. The C++ compiler refuses every
+`susp` declaration, so these are gaps, and so is `ok-arrow-in-loop`, because it has no `<-`.
 
 Random programs, seed 1, 1,000 each:
 
@@ -117,9 +123,10 @@ Random programs, seed 1, 1,000 each:
 | java | 1,000 | 74 | named loans, sends, mail |
 | llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables, sends, mail |
 | rs | 1,000 | 275 | sends, mail |
-| cranelift | 1,000 | 625 | nothing |
-| llvm-actors | 1,000 | 380 | nothing |
+| cranelift | 1,000 | 959 | nothing |
+| llvm-actors | 1,000 | 625 | nothing |
 | rs-nominal | 1,000 | 380 | nothing |
+| net | 1,000 | 2 | named loans |
 
 The rows need atto-source.llvm daa364c893, atto-source.java d5f9fa9f,
 atto-source.rs with [#2584](https://github.com/atto-lang/atto-source.rs/pull/2584)
@@ -128,18 +135,27 @@ atto-source.cranelift with
 [#1365](https://github.com/atto-lang/atto-source.cranelift/pull/1365), or newer. Older versions reject some valid programs. `llvm-actors` and
 `rs-nominal` have fewer graphs until the next copy of the cranelift frontend.
 
+`net` exports a graph only for a few functions, so most of its rows have none. Its 5
+known failures are valid programs that it refuses, because a named loan
+(`val v = borrow! c;`) lasts until the end of its scope instead of its last use. The
+random programs for `net` leave named loans out. Its row needs
+[atto-source.net#1532](https://github.com/atto-lang/atto-source.net/pull/1532), and the
+`llvm` row needs [atto-source.llvm#2993](https://github.com/atto-lang/atto-source.llvm/pull/2993).
+
+`graal` is atto-source.graal, which has its own copy of the Java checker. It takes the
+`java` programs and gives the same numbers as `java`.
+
 These numbers cover these programs only and are not proof of a complete checker.
 
-## Left out on purpose
+## Moving an object out of a loop
 
-A loop may move an outer object if that path then always leaves the loop with
-`break`. The project owner decided this in January 2027; the change to
-`language/ownership-lifetimes-v1.json` in atto-spec is still to come. The random
-programs have such loops, and a dialect whose compiler still rejects them lists
-`leave` under `random_skip`. Written cases will follow.
-
-A loop that moves an outer object and gives the variable a new value before the
-next round is still open, so no program does that.
+A loop may move an object from outside if it cannot start again after the move:
+`break`, `return` or an error that leaves the loop follows. This is the owner's
+ruling of 1 January 2027, written down in
+[atto-spec#1367](https://github.com/atto-lang/atto-spec/pull/1367). `continue` does not
+count, and `break` ends only its own loop. After the loop the object counts as moved
+if any way out moved it. The cases are `ok-move-then-*`, `reject-move-then-*` and
+`reject-use-after-move-then-break`.
 
 ## Change it
 
