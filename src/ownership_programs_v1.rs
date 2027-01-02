@@ -5,7 +5,8 @@
 //! `conformance/ownership-programs-v1/programs.json` holds the cases. The body
 //! of `main` is written once with placeholders such as `<<take c>>`; a dialect
 //! says how one compiler spells each of them, and `null` where it has no
-//! spelling. [`render`] writes the programs, the compiler exports an
+//! spelling. A case that names the operand `mail` is not about `main`: its body
+//! is the `receive` of an actor, and `mail` is the object that it was sent. [`render`] writes the programs, the compiler exports an
 //! `atto-borrow-backend-report-v1` report for them, and [`judge`] compares.
 //!
 //! The expected verdicts are written by hand. A compiler passes on its own
@@ -21,6 +22,8 @@ use crate::verdict_cache_v1::sha256;
 use crate::wire_v1::{Fields, Json, WireError};
 
 pub const SCHEMA: &str = "atto-ownership-programs-v1";
+/// As an operand, and alone: the object that an actor was sent.
+const MAIL: &str = "mail";
 /// Placeholders that a case may use, sorted, with their operand count.
 const SPELLINGS: &[(&str, usize)] = &[
     ("bind", 2),
@@ -28,6 +31,8 @@ const SPELLINGS: &[(&str, usize)] = &[
     ("lend_mut", 1),
     ("loan", 2),
     ("loan_mut", 2),
+    ("mail", 0),
+    ("send", 1),
     ("take", 1),
 ];
 
@@ -53,6 +58,13 @@ pub struct Programs {
     prelude: Vec<String>,
     /// Methods of that class. A program gets only those that it calls.
     methods: BTreeMap<String, Option<String>>,
+    /// The actor that receives what `<<send c>>` sends, and the statement that
+    /// starts it. Only a program that sends gets them.
+    actor: Vec<String>,
+    start: String,
+    /// The first lines of the actor whose `receive` is the body of a case about
+    /// received mail.
+    receive: Vec<String>,
     pub dialects: BTreeMap<String, Dialect>,
     pub cases: Vec<Case>,
 }
@@ -120,6 +132,11 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
     if methods.values().any(Option::is_none) {
         return Err(wire("methods", "a method needs a source text"));
     }
+    let mut a = Fields::of(f.req("actor")?, "actor")?;
+    let actor = strings(a.arr("source")?, "actor")?;
+    let start = a.str("start")?.to_string();
+    let receive = strings(a.arr("receive")?, "actor")?;
+    a.finish()?;
     let mut cases = Vec::new();
     let mut ids = BTreeSet::new();
     for (index, value) in f.arr("cases")?.iter().enumerate() {
@@ -208,6 +225,9 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
     let programs = Programs {
         prelude,
         methods,
+        actor,
+        start,
+        receive,
         dialects,
         cases,
     };
@@ -226,6 +246,16 @@ fn calls(text: &str, helper: &str) -> bool {
         let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
         !before.is_some_and(word) && text[at + helper.len()..].starts_with('(')
     });
+}
+
+/// Is the body of this case the `receive` of an actor? It then names the mail.
+fn receives(case: &Case) -> bool {
+    return case
+        .main
+        .iter()
+        .flat_map(|line| line.split("<<").skip(1))
+        .filter_map(|rest| rest.split(">>").next())
+        .any(|placeholder| placeholder.split(' ').any(|word| word == MAIL));
 }
 
 /// Write one case for one dialect.
@@ -250,6 +280,9 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
             if !SPELLINGS.contains(&(operation, operands.len())) {
                 return Err(wire(&case.id, format!("bad placeholder {operation:?}")));
             }
+            if operands.contains(&MAIL) && d.spell[MAIL].is_none() {
+                missing.insert(MAIL.to_string());
+            }
             match &d.spell[operation] {
                 None => {
                     missing.insert(operation.to_string());
@@ -257,6 +290,8 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
                 Some(text) => {
                     let mut text = text.clone();
                     for (index, operand) in operands.iter().enumerate() {
+                        let mail = d.spell[MAIL].as_deref().filter(|_| *operand == MAIL);
+                        let operand = mail.unwrap_or(operand);
                         text = text.replace(&format!("${}", index + 1), operand);
                     }
                     body.push_str(&text);
@@ -291,19 +326,34 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
             }
         }
     }
+    let sends = source.contains("<<send ");
+    if sends {
+        out.push_str(&programs.actor.join("\n"));
+        out.push('\n');
+    }
     if !missing.is_empty() {
         let missing: Vec<String> = missing.into_iter().collect();
         return Ok(Rendered::Gap(missing.join(", ")));
     }
-    // A program that waits needs a caller that may wait.
-    let main = if source.contains("await ") {
-        "pub susp fnc main(): int {\n"
+    let receives = receives(case);
+    if receives {
+        out.push_str(&programs.receive.join("\n"));
+        out.push('\n');
+    } else if sends || source.contains("await ") {
+        // A program that waits needs a caller that may wait.
+        out.push_str("pub susp fnc main(): int {\n");
     } else {
-        "pub fnc main(): int {\n"
-    };
-    out.push_str(main);
+        out.push_str("pub fnc main(): int {\n");
+    }
+    if sends {
+        out.push_str(&format!("  {}\n", programs.start));
+    }
     out.push_str(&body);
-    out.push_str("}\n");
+    if receives {
+        out.push_str("  }\nend\npub fnc main(): int { return 0; }\n");
+    } else {
+        out.push_str("}\n");
+    }
     return Ok(Rendered::Source(out));
 }
 
@@ -366,13 +416,15 @@ fn case_of(source_path: &str) -> &str {
     return file.strip_suffix(".atto").unwrap_or(file);
 }
 
-/// Compare one compiler's report with the expected verdicts.
+/// Compare the report of `backend` with the expected verdicts. The backend has
+/// the name of its dialect, unless it compiles the programs of another one.
 ///
 /// `Err` means the report is not evidence for this corpus: another compiler,
 /// an unknown or repeated record, or a graph of other source bytes.
 pub fn judge(
     programs: &Programs,
     dialect: &str,
+    backend: &str,
     records: &[BackendRecord],
     mode: EngineMode,
 ) -> Result<Vec<Finding>, WireError> {
@@ -384,8 +436,8 @@ pub fn judge(
     let mut commit: Option<&str> = None;
     for record in records {
         let id = case_of(&record.source_path);
-        if record.backend != dialect {
-            let message = format!("report of {:?}, expected {dialect:?}", record.backend);
+        if record.backend != backend {
+            let message = format!("report of {:?}, expected {backend:?}", record.backend);
             return Err(wire(id, message));
         }
         if *commit.get_or_insert(&record.compiler_git_sha) != record.compiler_git_sha {
@@ -424,7 +476,9 @@ pub fn judge(
         .map(|case| {
             let (mut outcome, mut detail) = match &sources[case.id.as_str()] {
                 Rendered::Gap(missing) => (Outcome::Gap, format!("no spelling for {missing}")),
-                Rendered::Source(_) => judge_case(case, by_case.get(case.id.as_str()), mode),
+                Rendered::Source(_) => {
+                    judge_case(programs, case, by_case.get(case.id.as_str()), mode)
+                }
             };
             if let Some(reason) = known.get(&case.id) {
                 if matches!(outcome, Outcome::Pass | Outcome::PassWithoutGraph) {
@@ -448,6 +502,7 @@ pub fn judge(
 }
 
 fn judge_case(
+    programs: &Programs,
     case: &Case,
     functions: Option<&BTreeMap<&str, &BackendRecord>>,
     mode: EngineMode,
@@ -456,17 +511,33 @@ fn judge_case(
     let Some(functions) = functions else {
         return (Outcome::Missing, "no record".to_string());
     };
+    // Each compiler has its own name for a `receive`. It is the one function
+    // that the program does not name.
+    let receives = receives(case);
+    let helpers = programs.dialects.values().next().map(|d| &d.helpers);
+    let asked = |name: &str| {
+        if !receives {
+            return name == "main";
+        }
+        return name != "main"
+            && !programs.methods.contains_key(name)
+            && !helpers.is_some_and(|helpers| helpers.contains_key(name));
+    };
     for (name, record) in functions {
-        if *name != "main" && !record.local.accept {
+        if !asked(name) && !record.local.accept {
             let code = shown(record.local.code.as_deref());
             return (Outcome::NotAnalysed, format!("{name}: {code}"));
         }
     }
-    let Some(main) = functions.get("main") else {
-        return (Outcome::Missing, "no record of main".to_string());
+    let refused = functions
+        .iter()
+        .find(|(name, record)| asked(name) && !record.local.accept);
+    let Some((judged, record)) = refused.or_else(|| functions.iter().find(|(name, _)| asked(name)))
+    else {
+        return (Outcome::Missing, "no record of the body".to_string());
     };
     let expected = case.diagnostic.as_deref();
-    let local = main.local.code.as_deref();
+    let local = record.local.code.as_deref();
     let detail = format!("expected {}, got {}", shown(expected), shown(local));
     match (local, expected) {
         (None, None) => {}
@@ -476,7 +547,7 @@ fn judge_case(
     }
     let mut unconfirmed = String::new();
     for (name, record) in functions {
-        let expected = if *name == "main" { expected } else { None };
+        let expected = if name == judged { expected } else { None };
         match &record.mir {
             Err(reason) => unconfirmed = format!("{name}: {reason}"),
             Ok(mir) => {

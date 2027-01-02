@@ -2,23 +2,30 @@
 # Build one compiler's borrow-report tool, run it on the shared ownership
 # programs, and compare its verdicts with the expected ones.
 #
-#   run.sh <rs|llvm|java|cranelift> <compiler checkout> <new output dir> [--require-graphs]
+#   run.sh <rs|rs-nominal|llvm|llvm-actors|java|cranelift> <compiler checkout> <new output dir> [--require-graphs]
 #          [--random <seed> <count>]
 #
 # --random also runs that many random programs. The same seed gives the same ones.
 #
 # TOOL=<path> uses a report tool that is already built from that checkout:
-# attoc, atto-llvm-borrow-report, the Java classes directory, or attoc-cranelift.
+# attoc, atto-nominal-wasm, atto-llvm-borrow-report, atto-llvm, the Java classes directory, or
+# attoc-cranelift.
 # Exit status: 0 as expected, 1 a compiler disagrees, 2 the run did not happen.
 set -euo pipefail
 stop() { echo "run.sh: $*" >&2; exit 2; }
 trap 'stop "line $LINENO failed"' ERR
 
-usage="usage: run.sh <rs|llvm|java|cranelift> <compiler checkout> <new output dir> [--require-graphs] [--random <seed> <count>]"
+usage="usage: run.sh <rs|rs-nominal|llvm|llvm-actors|java|cranelift> <compiler checkout> <new output dir> [--require-graphs] [--random <seed> <count>]"
 [ $# -ge 3 ] || stop "$usage"
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-dialect=$1
+name=$1 dialect=$1 backend=$1
+case $name in
+# atto-source.llvm and atto-source.rs have two compilers each. One of them uses a
+# copy of the cranelift frontend, so it takes the same programs.
+llvm-actors) dialect=cranelift backend=llvm ;;
+rs-nominal) dialect=cranelift backend=rs ;;
+esac
 compiler=$(cd "$2" && pwd)
 mkdir "$3"
 out=$(cd "$3" && pwd)
@@ -43,11 +50,17 @@ tool=${TOOL:-}
 cd "$compiler"
 
 # Build the report tool once.
-case $dialect in
+case $name in
 rs)
   if [ -z "$tool" ]; then
     cargo build --quiet --locked --release --bin attoc --target-dir "$out/build"
     tool=$out/build/release/attoc
+  fi
+  ;;
+rs-nominal)
+  if [ -z "$tool" ]; then
+    cargo build --quiet --locked --manifest-path nominal/wasm/Cargo.toml --bin atto-nominal-wasm --target-dir "$out/build"
+    tool=$out/build/debug/atto-nominal-wasm
   fi
   ;;
 llvm)
@@ -56,6 +69,12 @@ llvm)
       -DLLVM_DIR="$("${LLVM_CONFIG:-llvm-config}" --cmakedir)" >/dev/null
     cmake --build "$out/build" --target atto-llvm-borrow-report --parallel >/dev/null
     tool=$out/build/atto-llvm-borrow-report
+  fi
+  ;;
+llvm-actors)
+  if [ -z "$tool" ]; then
+    cargo build --quiet --locked --manifest-path nominal-compiler/Cargo.toml --bin atto-llvm --target-dir "$out/build"
+    tool=$out/build/debug/atto-llvm
   fi
   ;;
 java)
@@ -70,14 +89,14 @@ cranelift)
     tool=$out/build/release/attoc-cranelift
   fi
   ;;
-*) stop "no borrow report tool for $dialect" ;;
+*) stop "no borrow report tool for $name" ;;
 esac
 
 # compare <programs.json> <dir>: write the programs, export a report, judge it.
 compare() {
   local programs=$1 dir=$2 program verdict=0
   "$conform" render-programs "$programs" "$dialect" "$dir/programs"
-  case $dialect in
+  case $name in
   rs)
     mkdir "$dir/reports"
     for program in "$dir"/programs/*.atto; do
@@ -85,6 +104,14 @@ compare() {
       # and a missing report fails the comparison.
       "$tool" --check "$program" --compiler-git-sha "$sha" \
         --borrow-report "$dir/reports/$(basename "$program").jsonl" >/dev/null 2>&1 || true
+    done
+    cat "$dir"/reports/*.jsonl > "$dir/report.jsonl"
+    ;;
+  llvm-actors | rs-nominal)
+    # They report on one program at a time.
+    mkdir "$dir/reports"
+    for program in "$dir"/programs/*.atto; do
+      "$tool" --emit-borrow-report "$program" --out "$dir/reports/$(basename "$program").jsonl" --compiler-git-sha "$sha"
     done
     cat "$dir"/reports/*.jsonl > "$dir/report.jsonl"
     ;;
@@ -96,7 +123,7 @@ compare() {
       --emit-borrow-report "$dir"/programs/*.atto --out "$dir/report.jsonl" --compiler-git-sha "$sha"
     ;;
   esac
-  "$conform" check-programs "$programs" "$dialect" "$dir/report.jsonl" ${graphs[@]+"${graphs[@]}"} \
+  "$conform" check-programs "$programs" "$dialect" "$dir/report.jsonl" --backend "$backend" ${graphs[@]+"${graphs[@]}"} \
     > "$dir/result.jsonl" || verdict=$?
   grep -v '"outcome":"PASS"' "$dir/result.jsonl" || true
   [ "$verdict" -le "$status" ] || status=$verdict

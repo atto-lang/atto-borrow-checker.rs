@@ -39,8 +39,9 @@ const USAGE: &str = "usage:
       and the checker binary hash (incremental; see verdict_cache_v1).
   atto-borrow-conform render-programs <programs.json> <dialect> <new-dir>
       Write the shared ownership programs as one compiler spells them.
-  atto-borrow-conform check-programs <programs.json> <dialect> <report.jsonl|-> [--require-graphs]
+  atto-borrow-conform check-programs <programs.json> <dialect> <report.jsonl|-> [--backend <name>] [--require-graphs]
       Compare that compiler's report on them with the expected verdicts.
+      --backend names a compiler that uses the dialect of another one.
       --require-graphs also fails a right verdict that no exported graph confirms.
   atto-borrow-conform random-programs <programs.json> <dialect> <seed> <count>
       Print the same document with random cases, for the two commands above.
@@ -519,6 +520,7 @@ fn cmd_render_programs(path: &str, dialect: &str, dir: &str) -> Result<bool, Str
 fn cmd_check_programs(
     path: &str,
     dialect: &str,
+    backend: &str,
     report: &str,
     require_graphs: bool,
 ) -> Result<bool, String> {
@@ -527,8 +529,9 @@ fn cmd_check_programs(
     for (line, value) in parse_lines(report)? {
         records.push(decode_backend_record(&value).map_err(|e| format!("{report}:{line}: {e}"))?);
     }
-    let findings = ownership_programs_v1::judge(&programs, dialect, &records, EngineMode::Hybrid)
-        .map_err(|e| format!("{report}: {e}"))?;
+    let findings =
+        ownership_programs_v1::judge(&programs, dialect, backend, &records, EngineMode::Hybrid)
+            .map_err(|e| format!("{report}: {e}"))?;
     let mut counts: BTreeMap<&'static str, u64> = BTreeMap::new();
     let mut failures = 0u64;
     for finding in &findings {
@@ -552,6 +555,7 @@ fn cmd_check_programs(
             obj(vec![
                 ("level", s("shared-ownership-programs")),
                 ("dialect", s(dialect)),
+                ("backend", s(backend)),
                 (
                     "compilerGitSha",
                     opt_s(records.first().map(|r| r.compiler_git_sha.as_str()))
@@ -641,11 +645,18 @@ fn run(args: &[String]) -> Result<bool, String> {
             )
         }
         ["render-programs", programs, dialect, dir] => cmd_render_programs(programs, dialect, dir),
-        ["check-programs", programs, dialect, report] => {
-            cmd_check_programs(programs, dialect, report, false)
-        }
-        ["check-programs", programs, dialect, report, "--require-graphs"] => {
-            cmd_check_programs(programs, dialect, report, true)
+        ["check-programs", programs, dialect, report, options @ ..] => {
+            let (backend, options) = match options {
+                ["--backend", backend, rest @ ..] => (*backend, rest),
+                rest => (*dialect, rest),
+            };
+            match options {
+                [] => cmd_check_programs(programs, dialect, backend, report, false),
+                ["--require-graphs"] => {
+                    cmd_check_programs(programs, dialect, backend, report, true)
+                }
+                _ => Err(USAGE.to_string()),
+            }
         }
         ["random-programs", programs, dialect, seed, count] => {
             cmd_random_programs(programs, dialect, seed, count)

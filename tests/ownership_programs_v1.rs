@@ -83,7 +83,7 @@ fn record(id: &str, function: &str, code: Option<&str>, mir: Option<WireMir>) ->
 }
 
 fn outcomes(programs: &Programs, records: &[BackendRecord]) -> BTreeMap<String, Outcome> {
-    return judge(programs, "java", records, MODE)
+    return judge(programs, "java", "java", records, MODE)
         .unwrap()
         .into_iter()
         .map(|finding| (finding.case, finding.outcome))
@@ -93,7 +93,7 @@ fn outcomes(programs: &Programs, records: &[BackendRecord]) -> BTreeMap<String, 
 #[test]
 fn the_corpus_is_balanced_and_names_real_compilers() {
     let programs = corpus();
-    assert!(programs.cases.len() >= 65, "corpus shrank");
+    assert!(programs.cases.len() >= 84, "corpus shrank");
     let rejects = programs
         .cases
         .iter()
@@ -119,10 +119,11 @@ fn the_corpus_is_balanced_and_names_real_compilers() {
             .filter(|case| matches!(render(&programs, dialect, case), Ok(Rendered::Gap(_))))
             .count()
     };
-    assert_eq!(gaps("java"), 0);
-    // The C++ compiler refuses every `susp` declaration, so it cannot be asked.
-    assert_eq!(gaps("llvm"), 8);
-    assert_eq!(gaps("rs"), 0);
+    // The cases in which an actor is sent an object. The C++ compiler also refuses every
+    // `susp` declaration, so it cannot be asked about the 8 that wait.
+    for (dialect, count) in [("java", 19), ("llvm", 27), ("rs", 19)] {
+        assert_eq!(gaps(dialect), count, "{dialect}");
+    }
     assert_eq!(gaps("cranelift"), 0);
 }
 
@@ -240,7 +241,7 @@ fn a_known_failure_must_be_removed_once_it_is_fixed() {
     let outcome = |code: Option<&str>| {
         let mut record = record(id, "main", code, None);
         record.backend = "js".into();
-        let findings = judge(&programs, "js", &[record], MODE).unwrap();
+        let findings = judge(&programs, "js", "js", &[record], MODE).unwrap();
         return findings.iter().find(|f| f.case == id).unwrap().outcome;
     };
     assert_eq!(outcome(Some("E_MOVED")), Outcome::KnownFailure);
@@ -253,7 +254,7 @@ fn a_known_failure_must_be_removed_once_it_is_fixed() {
 fn a_report_that_is_not_about_this_corpus_is_refused() {
     let programs = corpus();
     let refused = |records: &[BackendRecord]| {
-        return judge(&programs, "java", records, MODE)
+        return judge(&programs, "java", "java", records, MODE)
             .err()
             .expect("must be refused")
             .message;
@@ -263,7 +264,10 @@ fn a_report_that_is_not_about_this_corpus_is_refused() {
     assert!(refused(&[record("ok-other", "main", None, None)]).contains("not a program"));
     let mut other = ok.clone();
     other.backend = "llvm".into();
-    assert!(refused(&[other]).contains("expected \"java\""));
+    assert!(refused(std::slice::from_ref(&other)).contains("expected \"java\""));
+    // Unless that compiler is the one that was asked, with this dialect.
+    assert!(judge(&programs, "java", "llvm", &[other], MODE).is_ok());
+    assert!(judge(&programs, "java", "llvm", std::slice::from_ref(&ok), MODE).is_err());
     let mut commit = record("ok-move-chain", "main", None, None);
     commit.compiler_git_sha = "b".repeat(40);
     assert!(refused(&[ok, commit]).contains("mixes"));
@@ -319,8 +323,14 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
         };
         // What `random_skip` lists for the dialect, and nothing else, is absent.
         assert!(uses("break;") && uses("continue;"));
-        let arrows = dialect == "rs" || dialect == "cranelift";
+        let arrows = dialect != "llvm";
         assert_eq!(uses("set c") && uses("<<bind "), arrows);
+        assert_eq!(uses("<<send "), dialect == "cranelift");
+        assert_eq!(uses("<<send mail>>"), dialect == "cranelift");
+        assert_eq!(
+            uses("let mut C c0 = <<take mail>>;"),
+            dialect == "cranelift"
+        );
         for text in ["throw ", "try {", "} finally {"] {
             assert_eq!(uses(text), dialect != "llvm", "{text}");
         }

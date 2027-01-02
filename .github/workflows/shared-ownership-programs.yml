@@ -23,7 +23,7 @@ on:
     inputs:
       compilers:
         description: JSON list of compilers
-        default: '["rs", "llvm", "java", "cranelift"]'
+        default: '["rs", "rs-nominal", "llvm", "llvm-actors", "java", "cranelift"]'
         type: string
       ref:
         description: Compiler commit or branch
@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        compiler: ${{ fromJSON(inputs.compilers || '["rs", "llvm", "java", "cranelift"]') }}
+        compiler: ${{ fromJSON(inputs.compilers || '["rs", "rs-nominal", "llvm", "llvm-actors", "java", "cranelift"]') }}
     steps:
       - name: Check out the checker and the programs
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -64,7 +64,7 @@ jobs:
       - name: Check out the compiler
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          repository: atto-lang/atto-source.${{ matrix.compiler }}
+          repository: atto-lang/atto-source.${{ matrix.compiler == 'llvm-actors' && 'llvm' || matrix.compiler == 'rs-nominal' && 'rs' || matrix.compiler }}
           ref: ${{ inputs.ref || 'main' }}
           path: compiler
           persist-credentials: false

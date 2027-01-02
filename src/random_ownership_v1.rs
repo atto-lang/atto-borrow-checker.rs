@@ -49,10 +49,16 @@ pub struct Skip {
     pub arrow: bool,
     /// `try` with `catch` and `finally`, and `throw`.
     pub try_: bool,
+    /// Sending an object to an actor.
+    pub send: bool,
+    /// A program that is the `receive` of an actor and uses the object it was sent.
+    pub mail: bool,
 }
 
 impl Skip {
-    pub const NAMES: [&'static str; 6] = ["arrow", "jump", "loan", "match", "replace", "try"];
+    pub const NAMES: [&'static str; 8] = [
+        "arrow", "jump", "loan", "mail", "match", "replace", "send", "try",
+    ];
 
     pub fn of<'a>(names: impl Iterator<Item = &'a str>) -> Result<Skip, String> {
         let mut skip = Skip::default();
@@ -60,9 +66,11 @@ impl Skip {
             match name {
                 "arrow" => skip.arrow = true,
                 "loan" => skip.loan = true,
+                "mail" => skip.mail = true,
                 "jump" => skip.jump = true,
                 "match" => skip.match_ = true,
                 "replace" => skip.replace = true,
+                "send" => skip.send = true,
                 "try" => skip.try_ = true,
                 _ => return Err(format!("random_skip: unknown part {name:?}")),
             }
@@ -138,6 +146,8 @@ enum Stmt {
         write: bool,
     },
     Replace(Var),
+    /// To an actor, which owns the object from then on.
+    Send(Var),
     Call(usize, Vec<Var>),
     If(u64, Vec<Stmt>, Vec<Stmt>),
     Match(Vec<Vec<Stmt>>),
@@ -247,6 +257,10 @@ impl Writer {
             if !self.skip.arrow && self.random.below(5) == 0 {
                 let statement = self.arrow(&mut scope, owner);
                 out.push(statement);
+                continue;
+            }
+            if !self.skip.send && self.random.below(14) == 0 {
+                out.push(Stmt::Send(owner));
                 continue;
             }
             if !self.skip.try_ && depth < 3 && self.random.below(12) == 0 {
@@ -596,7 +610,7 @@ fn used(statement: &Stmt) -> Vec<Var> {
     return match statement {
         Stmt::Move { from, .. } => vec![*from],
         Stmt::Loan { of, .. } | Stmt::Bind { of, .. } | Stmt::Lean { of, .. } => vec![*of],
-        Stmt::Hand { from, .. } => vec![*from],
+        Stmt::Hand { from, .. } | Stmt::Send(from) => vec![*from],
         Stmt::Read(var) | Stmt::Write(var) | Stmt::Return(var) | Stmt::Method { on: var, .. } => {
             vec![*var]
         }
@@ -746,6 +760,11 @@ fn step(
             past.gone.insert(*from);
             past.set(*into, None);
         }
+        Stmt::Send(from) => {
+            owned.push(*from);
+            access(*from, true, open, &past.gone);
+            past.gone.insert(*from);
+        }
         Stmt::Hand { into, from } => {
             owned.push(*from);
             access(*from, true, open, &past.gone);
@@ -817,7 +836,7 @@ fn moves_outer_owner(block: &[Stmt], first_inner: Option<Var>) -> bool {
         Stmt::Try(body, handler, last) => [body, handler, last]
             .iter()
             .any(|block| moves_outer_owner(block, first_inner)),
-        Stmt::Move { from, .. } | Stmt::Hand { from, .. } => {
+        Stmt::Move { from, .. } | Stmt::Hand { from, .. } | Stmt::Send(from) => {
             first_inner.is_some_and(|first| *from < first)
         }
         Stmt::Call(helper, arguments) => HELPERS[*helper]
@@ -885,15 +904,55 @@ fn verdict(body: &[Stmt]) -> Option<Option<&'static str>> {
 
 // ---- text ------------------------------------------------------------------
 
-fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<String>) {
+/// Where the first object of a program comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum First {
+    /// It is new.
+    New,
+    /// An actor was sent it, and takes it from the mail at once.
+    Taken,
+    /// An actor was sent it, and uses it where it is.
+    InMail,
+}
+
+/// Does the program only do with its first object what an actor may do with
+/// one that is still in the mail? It cannot change it or put another there.
+fn can_stay_in_mail(block: &[Stmt]) -> bool {
+    return block.iter().all(|statement| match statement {
+        Stmt::If(_, yes, no) => can_stay_in_mail(yes) && can_stay_in_mail(no),
+        Stmt::Match(arms) => arms.iter().all(|arm| can_stay_in_mail(arm)),
+        Stmt::While(_, body) => can_stay_in_mail(body),
+        Stmt::Try(body, handler, last) => [body, handler, last].iter().all(|b| can_stay_in_mail(b)),
+        Stmt::Write(var) | Stmt::Replace(var) => *var != 0,
+        Stmt::Method { on, .. } => *on != 0,
+        Stmt::Loan { of, write, .. } => !write || *of != 0,
+        Stmt::Bind { name, of } | Stmt::Lean { name, of } => *name != 0 && *of != 0,
+        Stmt::Hand { into, from } => *into != 0 && *from != 0,
+        Stmt::Call(helper, arguments) => {
+            let (_, passes) = HELPERS[*helper];
+            let mut pairs = passes.iter().zip(arguments);
+            !pairs.any(|(pass, var)| *pass == Pass::LendMut && *var == 0)
+        }
+        _ => true,
+    });
+}
+
+fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out: &mut Vec<String>) {
     let name = |var: &Var| match kinds[*var] {
+        Kind::Owner if *var == 0 && first == First::InMail => "mail".to_string(),
         Kind::Owner => format!("c{var}"),
         Kind::ReadLoan => format!("v{var}"),
         Kind::WriteLoan => format!("w{var}"),
     };
+    let field = |var: &Var| match name(var).as_str() {
+        "mail" => "<<mail>>.x".to_string(),
+        name => format!("{name}.x"),
+    };
     let pad = "  ".repeat(indent);
     for statement in block {
         let text = match statement {
+            Stmt::New(0) if first == First::InMail => continue,
+            Stmt::New(0) if first == First::Taken => "let mut C c0 = <<take mail>>;".to_string(),
             Stmt::New(var) => format!("let mut C {} = new C();", name(var)),
             Stmt::Move { into, from, call } => {
                 let (open, close) = if *call { ("make(", ")") } else { ("", "") };
@@ -914,7 +973,7 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
             Stmt::Bind { name: to, of } => format!("<<bind {} {}>>", name(to), name(of)),
             Stmt::Lean { name: to, of } => format!("set {} <- {};", name(to), name(of)),
             Stmt::Hand { into, from } => format!("set {} <- <<take {}>>;", name(into), name(from)),
-            Stmt::Read(var) => format!("k = k + {}.x;", name(var)),
+            Stmt::Read(var) => format!("k = k + {};", field(var)),
             Stmt::Write(var) => format!("{0}.x = {0}.x + 2;", name(var)),
             Stmt::Method { on, write } => {
                 format!(
@@ -924,6 +983,7 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
                 )
             }
             Stmt::Replace(var) => format!("{} = new C();", name(var)),
+            Stmt::Send(var) => format!("<<send {}>>", name(var)),
             Stmt::Call(helper, arguments) => {
                 let (helper, passes) = HELPERS[*helper];
                 let arguments: Vec<String> = passes
@@ -942,10 +1002,10 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
             }
             Stmt::If(limit, yes, no) => {
                 out.push(format!("{pad}if k > {limit} do"));
-                write_block(yes, kinds, indent + 1, out);
+                write_block(yes, kinds, first, indent + 1, out);
                 if !no.is_empty() {
                     out.push(format!("{pad}else"));
-                    write_block(no, kinds, indent + 1, out);
+                    write_block(no, kinds, first, indent + 1, out);
                 }
                 "fi".to_string()
             }
@@ -958,7 +1018,7 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
                         (index + 1).to_string()
                     };
                     out.push(format!("{pad}  on {pattern} -> {{"));
-                    write_block(arm, kinds, indent + 2, out);
+                    write_block(arm, kinds, first, indent + 2, out);
                     out.push(format!("{pad}  }}"));
                 }
                 "end".to_string()
@@ -967,24 +1027,28 @@ fn write_block(block: &[Stmt], kinds: &[Kind], indent: usize, out: &mut Vec<Stri
                 out.push(format!("{pad}let int n{counter} = 0;"));
                 out.push(format!("{pad}while n{counter} < 2 do"));
                 out.push(format!("{pad}  n{counter} = n{counter} + 1;"));
-                write_block(body, kinds, indent + 1, out);
+                write_block(body, kinds, first, indent + 1, out);
                 "done".to_string()
             }
             Stmt::Try(body, handler, last) => {
                 out.push(format!("{pad}try {{"));
-                write_block(body, kinds, indent + 1, out);
+                write_block(body, kinds, first, indent + 1, out);
                 out.push(format!("{pad}}} catch (Error e{indent}) {{"));
-                write_block(handler, kinds, indent + 1, out);
+                write_block(handler, kinds, first, indent + 1, out);
                 if !last.is_empty() {
                     out.push(format!("{pad}}} finally {{"));
-                    write_block(last, kinds, indent + 1, out);
+                    write_block(last, kinds, first, indent + 1, out);
                 }
                 "}".to_string()
             }
             Stmt::Throw => "throw new Error(\"stop\");".to_string(),
             Stmt::Break => "break;".to_string(),
             Stmt::Continue => "continue;".to_string(),
-            Stmt::Return(var) => format!("return k + {}.x;", name(var)),
+            Stmt::Return(var) if first == First::New => format!("return k + {};", field(var)),
+            Stmt::Return(var) => {
+                out.push(format!("{pad}k = k + {};", field(var)));
+                "return;".to_string()
+            }
         };
         out.push(pad.clone() + &text);
     }
@@ -1026,9 +1090,27 @@ pub fn cases(seed: u64, count: usize, skip: Skip) -> Vec<RandomCase> {
             continue;
         }
         *same += 1;
-        let mut main = vec!["let int k = 0;".to_string()];
-        write_block(&body, &writer.kinds, 0, &mut main);
-        if !leaves(&body) {
+        let first = match writer.skip.mail {
+            false if writer.random.below(3) == 0 => {
+                if can_stay_in_mail(&body) {
+                    First::InMail
+                } else {
+                    First::Taken
+                }
+            }
+            _ => First::New,
+        };
+        let written = |first| {
+            let mut main = vec!["let int k = 0;".to_string()];
+            write_block(&body, &writer.kinds, first, 0, &mut main);
+            return main;
+        };
+        let mut main = written(first);
+        if first == First::InMail && !main.iter().any(|line| line.contains("mail")) {
+            // Only the name of the mail makes it a program about mail.
+            main = written(First::Taken);
+        }
+        if first == First::New && !leaves(&body) {
             main.push("return k;".to_string());
         }
         out.push(RandomCase { diagnostic, main });

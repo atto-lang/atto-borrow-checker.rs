@@ -1,8 +1,8 @@
 # Shared ownership programs
 
-65 small programs that ask every Atto compiler the same ownership questions:
-32 valid ones and 33 that must be rejected. Each case has one expected verdict.
-The body of `main` is written once, with placeholders for the operations that
+84 small programs that ask every Atto compiler the same ownership questions:
+40 valid ones and 44 that must be rejected. Each case has one expected verdict.
+The body of `main`, or of an actor's `receive`, is written once, with placeholders for the operations that
 compilers still spell differently:
 
 | Placeholder | Meaning | llvm | rs | java | cranelift |
@@ -12,12 +12,20 @@ compilers still spell differently:
 | `<<take c>>` | Move | `rt take c` | `take! c` | `take! c` | `take! c` |
 | `<<loan v c>>` | Named read loan | `val v = borrow! c;` | `val v = borrow! c;` | `val v = borrow! c;` | `val v = borrow! c;` |
 | `<<loan_mut w c>>` | Named write loan | `val w = borrow! mut c;` | `val w = borrow! mut c;` | `val w = borrow! mut c;` | `val w = borrow! mut c;` |
-| `<<bind a c>>` | Variable that borrows | none | `let C a <- c;` | `let C a <- c;` | `let mut C a <- c;` |
+| `<<bind a c>>` | Variable that borrows | none | `let mut C a <- c;` | `let mut C a <- c;` | `let mut C a <- c;` |
+| `<<mail>>` | The object that an actor was sent | none | none | none | `mail.value` |
+| `<<send c>>` | Send to an actor, which then owns it | none | none | none | `sink.send(take! c);` |
+
+`mail` can also be the operand of another operation, as in `<<take mail>>`. A case that
+uses it is the body of a `receive`, and `main` is empty.
 
 `programs.json` holds the cases and the spellings. The `spec` dialect is the
 call syntax of atto-spec. It checks this repository's source rules. The `cranelift`
-dialect is for the frontend that compiles general actors; atto-source.llvm has a
-copy of it next to its C++ one.
+dialect is for the frontend that compiles general actors. atto-source.llvm has a
+copy of it next to its C++ one, so two compilers run there: `llvm` is the C++ one,
+and `llvm-actors` is the copy, which gets the `cranelift` programs. atto-source.rs also
+has a copy, in `nominal/`, and `rs-nominal` runs the programs on it. That copy comes from
+atto-source.llvm, so it is the last of the three to get a change.
 
 ## Run it
 
@@ -26,9 +34,10 @@ conformance/ownership-programs-v1/run.sh llvm ../atto-source.llvm out-llvm --req
 ```
 
 The script builds the compiler's report tool (or uses `TOOL=<path>`), writes the
-programs, and compares the verdicts. It takes `rs`, `llvm`, `java` or `cranelift`. Status 0 means
+programs, and compares the verdicts. It takes `rs`, `rs-nominal`, `llvm`,
+`llvm-actors`, `java` or `cranelift`. Status 0 means
 as expected, 1 means a compiler disagrees, and 2 means the run did not happen.
-The workflow `shared-ownership-programs.yml` runs it for all four, and a compiler
+The workflow `shared-ownership-programs.yml` runs it for all six, and a compiler
 repository can call that workflow for its own commits.
 
 To run the steps by hand, use `atto-borrow-conform render-programs` and
@@ -43,10 +52,11 @@ conformance/ownership-programs-v1/run.sh rs ../atto-source.rs out-rs --random 1 
 This also runs 1,000 random programs. The same seed gives the same programs on
 every machine, and the workflow uses seed 1. The results are in `out-rs/random`.
 
-The programs mix moves, loans, function and method calls, branches, `match`, loops,
+The programs mix moves, loans, function and method calls, sends to an actor, branches, `match`, loops,
 `break`, `continue`, early returns and new values for old variables. They also use
 `let a <- b` and `set a <- b`, which borrow, `set a <- take! b`, and `try` with
-`catch`, `finally` and `throw`. About half of them must be rejected.
+`catch`, `finally` and `throw`. A third of them are the `receive` of an actor, and their first
+object is the one that it was sent. About half of them must be rejected.
 The expected verdict comes from a small flow analysis in
 `src/random_ownership_v1.rs`. It shares no code with the checker or a compiler.
 Programs without one clear verdict are thrown away: those that deserve both a
@@ -60,8 +70,8 @@ way, a compiler may assume that any statement in a `try` can throw, and that an 
 can pass a `catch`.
 
 A dialect lists parts that its compiler does not support yet under
-`random_skip`, each with a reason: `arrow`, `loan`, `jump` (`break` and `continue`),
-`match`, `replace` (a new value for a variable) or `try`.
+`random_skip`, each with a reason: `arrow`, `loan`, `jump` (`break` and `continue`), `mail` (received objects),
+`match`, `replace` (a new value for a variable), `send` or `try`.
 
 To look at a failing program, open `out-rs/random/programs/<case>.atto`. If the
 compiler is wrong, add a short version of it to `programs.json`.
@@ -87,36 +97,40 @@ renders. A report from another compiler, or one that mixes compiler commits, is 
 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
-| java | 39 | 22 | 0 | 4 |
-| llvm | 57 | 0 | 8 | 0 |
-| rs | 51 | 14 | 0 | 0 |
-| cranelift | 20 | 45 | 0 | 0 |
+| java | 39 | 22 | 19 | 4 |
+| llvm | 57 | 0 | 27 | 0 |
+| rs | 51 | 14 | 19 | 0 |
+| cranelift | 76 | 0 | 0 | 0 |
+| llvm-actors | 63 | 13 | 0 | 0 |
+| rs-nominal | 63 | 13 | 0 | 0 |
 
-java rejects 4 valid programs, listed under `known`; no compiler accepts a
-program that must be rejected. In 6 rs cases without a graph the program is
-rejected inside a loop body: the export stops at the error, and a graph that
-stops there cannot say whether the loop repeats. The cranelift report leaves out
-programs with `set`, loops and some other statements.
+19 gaps are the cases in which an actor is sent an object. java refuses to let an
+actor use a class from its own file, and the C++ compiler has no general actors. java rejects 4 valid cases, listed under
+`known`; no compiler accepts a program that must be rejected. 6 of the rs cases
+without a graph are rejected inside a loop body: the export stops at the error,
+and a graph that stops there cannot say whether the loop repeats.
 
-The 8 cases named `*-suspend-*` wait with `await` while a value is owned or lent.
-rs, java and cranelift give the right verdict on all of them, but rs and java
-export no graph for a function that waits, and cranelift only for one case. llvm
-stands for `atto-llvm-borrow-report` here. That tool refuses every `susp`
-declaration, so it cannot be asked. The native compiler `attoc-llvm` accepts
-`susp`; it shares its frontend with cranelift.
+The 8 cases named `*-suspend-*` wait with `await` while a value is owned or lent. rs
+and java export no graph for a function that waits. The C++ compiler refuses every
+`susp` declaration, so it cannot be asked.
 
 Random programs, seed 1, 1,000 each:
 
 | Compiler | Right | Of those, confirmed by a graph | Left out |
 | --- | --- | --- | --- |
-| java | 1,000 | 136 | arrows, named loans |
-| llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables |
-| rs | 1,000 | 275 | nothing |
-| cranelift | 1,000 | 19 | nothing |
+| java | 1,000 | 74 | named loans, sends, mail |
+| llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables, sends, mail |
+| rs | 1,000 | 275 | sends, mail |
+| cranelift | 1,000 | 625 | nothing |
+| llvm-actors | 1,000 | 380 | nothing |
+| rs-nominal | 1,000 | 380 | nothing |
 
-The rows need atto-source.llvm 624fda64a3, atto-source.java 3ec6a68d24,
-atto-source.rs f169ce770d and atto-source.cranelift with
-[#1341](https://github.com/atto-lang/atto-source.cranelift/pull/1341), or newer. Older versions reject some valid programs.
+The rows need atto-source.llvm daa364c893, atto-source.java d5f9fa9f,
+atto-source.rs with [#2584](https://github.com/atto-lang/atto-source.rs/pull/2584)
+(`rs-nominal`: [#2596](https://github.com/atto-lang/atto-source.rs/pull/2596)) and
+atto-source.cranelift with
+[#1365](https://github.com/atto-lang/atto-source.cranelift/pull/1365), or newer. Older versions reject some valid programs. `llvm-actors` and
+`rs-nominal` have fewer graphs until the next copy of the cranelift frontend.
 
 These numbers cover these programs only and are not proof of a complete checker.
 

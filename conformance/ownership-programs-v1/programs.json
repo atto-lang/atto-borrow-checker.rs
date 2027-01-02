@@ -10,6 +10,18 @@
     "grow": "  pub fnc grow(): int { self.x = self.x + 1; return self.x; }",
     "sum": "  pub fnc sum(): int { return self.x + self.y; }"
   },
+  "actor": {
+    "source": [
+      "define actor Sink as",
+      "  receive(ActorMail<C> mail): void { return; }",
+      "end"
+    ],
+    "start": "val sink = await spawn Sink();",
+    "receive": [
+      "define actor Worker as",
+      "  susp receive(ActorMail<C> mail): void {"
+    ]
+  },
   "dialects": {
     "spec": {
       "status": "atto-spec call syntax: read loans are implicit, borrow! lends for writing, take! moves. For the source rules, not for a compiler that has not adopted it yet.",
@@ -19,7 +31,9 @@
         "take": "take! $1",
         "loan": null,
         "loan_mut": null,
-        "bind": "let C $1 <- $2;"
+        "bind": "let mut C $1 <- $2;",
+        "mail": "mail.value",
+        "send": "sink.send(take! $1);"
       },
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",
@@ -42,7 +56,9 @@
         "take": "rt take $1",
         "loan": "val $1 = borrow! $2;",
         "loan_mut": "val $1 = borrow! mut $2;",
-        "bind": null
+        "bind": null,
+        "mail": null,
+        "send": null
       },
       "helpers": {
         "look": "fnc look(borrow C c): int { return c.x; }",
@@ -59,6 +75,8 @@
       "random_skip": {
         "match": "the C++ compiler has no match statement",
         "replace": "a class variable cannot be given a new value",
+        "mail": "general actors go through the frontend that the cranelift dialect tests",
+        "send": "general actors go through the frontend that the cranelift dialect tests",
         "arrow": "`a <- b` does not borrow an object yet",
         "try": "the C++ compiler supports `try` only in a few fixed forms"
       }
@@ -71,7 +89,9 @@
         "take": "take! $1",
         "loan": "val $1 = borrow! $2;",
         "loan_mut": "val $1 = borrow! mut $2;",
-        "bind": "let C $1 <- $2;"
+        "bind": "let mut C $1 <- $2;",
+        "mail": null,
+        "send": null
       },
       "helpers": {
         "look": "fnc look(rebind C c): int { return c.x; }",
@@ -84,6 +104,10 @@
         "make": "fnc make(rebind C c): C { return c; }",
         "eat_and_look": "fnc eat_and_look(rebind C a, rebind C b): int { return a.x + b.y; }",
         "pause": "susp fnc pause(): int { await sleeper(1ms); return 1; }"
+      },
+      "random_skip": {
+        "mail": "not written for this compiler yet",
+        "send": "not written for this compiler yet"
       }
     },
     "java": {
@@ -94,7 +118,9 @@
         "take": "take! $1",
         "loan": "val $1 = borrow! $2;",
         "loan_mut": "val $1 = borrow! mut $2;",
-        "bind": "let C $1 <- $2;"
+        "bind": "let mut C $1 <- $2;",
+        "mail": null,
+        "send": null
       },
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",
@@ -115,8 +141,9 @@
         "ok-move-after-loan-in-branch": "a named loan lasts until the end of its scope, not until its last use"
       },
       "random_skip": {
-        "loan": "a named loan lasts until the end of its scope, not until its last use",
-        "arrow": "a loan may start or end only directly in the block that declares its variable"
+        "mail": "an actor may not use a class from its own file, and these programs are one file",
+        "send": "an actor may not use a class from its own file, and these programs are one file",
+        "loan": "a named loan lasts until the end of its scope, not until its last use"
       }
     },
     "cranelift": {
@@ -127,7 +154,9 @@
         "take": "take! $1",
         "loan": "val $1 = borrow! $2;",
         "loan_mut": "val $1 = borrow! mut $2;",
-        "bind": "let mut C $1 <- $2;"
+        "bind": "let mut C $1 <- $2;",
+        "mail": "mail.value",
+        "send": "sink.send(take! $1);"
       },
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",
@@ -812,6 +841,237 @@
       ]
     },
     {
+      "id": "ok-send",
+      "title": "A sent object belongs to the actor",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "<<send c>>",
+        "return 0;"
+      ]
+    },
+    {
+      "id": "ok-send-after-loan",
+      "title": "An object can be sent after the last use of its loan",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int k = look(<<lend c>>);",
+        "<<send c>>",
+        "return k;"
+      ]
+    },
+    {
+      "id": "ok-send-in-both-branches",
+      "title": "Each branch sends the object once",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "if k > 1 do",
+        "  <<send c>>",
+        "else",
+        "  <<send c>>",
+        "fi",
+        "return k;"
+      ]
+    },
+    {
+      "id": "ok-send-new-object-per-round",
+      "title": "Each round sends its own object",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let int k = 0;",
+        "while k < 2 do",
+        "  k = k + 1;",
+        "  let mut C c = new C();",
+        "  <<send c>>",
+        "done",
+        "return k;"
+      ]
+    },
+    {
+      "id": "reject-use-after-send",
+      "title": "The sender cannot read what it sent",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "<<send c>>",
+        "return c.x;"
+      ]
+    },
+    {
+      "id": "reject-send-twice",
+      "title": "An object can be sent once",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "<<send c>>",
+        "<<send c>>",
+        "return 0;"
+      ]
+    },
+    {
+      "id": "reject-send-after-move",
+      "title": "A moved object cannot be sent",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let mut C d = <<take c>>;",
+        "<<send c>>",
+        "return d.x;"
+      ]
+    },
+    {
+      "id": "reject-send-in-loop",
+      "title": "The second round would send the object again",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "while k < 2 do",
+        "  k = k + 1;",
+        "  <<send c>>",
+        "done",
+        "return k;"
+      ]
+    },
+    {
+      "id": "reject-read-after-send-in-branch",
+      "title": "A branch that sends the object may have run",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "if k > 1 do",
+        "  <<send c>>",
+        "fi",
+        "return c.x;"
+      ]
+    },
+    {
+      "id": "reject-send-while-lent",
+      "title": "An object cannot be sent while a loan of it is still used",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "let mut C c = new C();",
+        "<<loan v c>>",
+        "<<send c>>",
+        "return v.x;"
+      ]
+    },
+    {
+      "id": "ok-mail-read",
+      "title": "An actor reads the object it was sent",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let int k = <<mail>>.x;",
+        "k = k + look(<<lend mail>>);"
+      ]
+    },
+    {
+      "id": "ok-mail-take-and-change",
+      "title": "An actor owns the object it was sent",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = <<take mail>>;",
+        "c.x = 4;",
+        "look(<<lend c>>);"
+      ]
+    },
+    {
+      "id": "ok-mail-take-after-loan",
+      "title": "A loan of received mail ends at its last use",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "<<loan v mail>>",
+        "let int k = look(v);",
+        "eat(<<take mail>>);"
+      ]
+    },
+    {
+      "id": "ok-mail-sent-on-in-both-branches",
+      "title": "An actor passes its mail on",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "if <<mail>>.x > 1 do",
+        "  <<send mail>>",
+        "else",
+        "  eat(<<take mail>>);",
+        "fi"
+      ]
+    },
+    {
+      "id": "reject-mail-taken-twice",
+      "title": "Received mail can be taken once",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "eat(<<take mail>>);",
+        "eat(<<take mail>>);"
+      ]
+    },
+    {
+      "id": "reject-mail-read-after-take",
+      "title": "Received mail is gone once it is taken",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "<<send mail>>",
+        "look(<<lend mail>>);"
+      ]
+    },
+    {
+      "id": "reject-mail-read-after-branch",
+      "title": "One branch has passed the mail on",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "if <<mail>>.x > 1 do",
+        "  <<send mail>>",
+        "fi",
+        "look(<<lend mail>>);"
+      ]
+    },
+    {
+      "id": "reject-mail-taken-in-loop",
+      "title": "The second round finds no mail",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let int n = 0;",
+        "while n < 2 do",
+        "  n = n + 1;",
+        "  <<send mail>>",
+        "done"
+      ]
+    },
+    {
+      "id": "reject-mail-take-while-lent",
+      "title": "Received mail is lent when it is taken",
+      "expected": "reject",
+      "diagnostic": "E_BORROW_CONFLICT",
+      "main": [
+        "<<loan v mail>>",
+        "eat(<<take mail>>);",
+        "look(v);"
+      ]
+    },
+    {
       "id": "ok-suspend-owned",
       "title": "An owned value is used on both sides of a suspension",
       "expected": "accept",
@@ -820,7 +1080,8 @@
         "let int k = await pause();",
         "c.x = k;",
         "return c.x;"
-      ]
+      ],
+      "diagnostic": null
     },
     {
       "id": "ok-suspend-after-call-loan",
@@ -831,7 +1092,8 @@
         "let int j = bump(<<lend_mut c>>);",
         "let int k = await pause();",
         "return j + k + c.x;"
-      ]
+      ],
+      "diagnostic": null
     },
     {
       "id": "ok-suspend-before-loan",
@@ -843,7 +1105,8 @@
         "<<loan_mut w c>>",
         "w.x = 4;",
         "return k;"
-      ]
+      ],
+      "diagnostic": null
     },
     {
       "id": "ok-suspend-in-loop",
@@ -854,7 +1117,8 @@
         "let int k = 0;",
         "while k < 3 do k = k + await pause(); let int j = bump(<<lend_mut c>>); done",
         "return k;"
-      ]
+      ],
+      "diagnostic": null
     },
     {
       "id": "reject-suspend-under-read-loan",
