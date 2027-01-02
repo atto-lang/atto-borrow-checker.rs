@@ -72,6 +72,7 @@
       },
       "random_skip": {
         "match": "the C++ compiler has no match statement",
+        "leave": "it assumes that every loop can repeat",
         "replace": "a class variable cannot be given a new value",
         "mail": "general actors go through the frontend that the cranelift dialect tests",
         "send": "general actors go through the frontend that the cranelift dialect tests",
@@ -104,6 +105,7 @@
         "eat_and_look": "fnc eat_and_look(rebind C a, rebind C b): int { return a.x + b.y; }"
       },
       "random_skip": {
+        "leave": "it assumes that every loop can repeat",
         "mail": "not written for this compiler yet",
         "send": "not written for this compiler yet",
         "value": "an arm of a value `if` cannot call a function or move an object, and `match` is not supported"
@@ -139,6 +141,7 @@
         "ok-move-after-loan-in-branch": "a named loan lasts until the end of its scope, not until its last use"
       },
       "random_skip": {
+        "leave": "it assumes that every loop can repeat",
         "mail": "an actor may not use a class from its own file, and these programs are one file",
         "send": "an actor may not use a class from its own file, and these programs are one file",
         "loan": "a named loan lasts until the end of its scope, not until its last use"

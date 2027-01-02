@@ -60,9 +60,7 @@ object is the one that it was sent. About half of them must be rejected.
 The expected verdict comes from a small flow analysis in
 `src/random_ownership_v1.rs`. It shares no code with the checker or a compiler.
 Programs without one clear verdict are thrown away: those that deserve both a
-move error and a borrow error, and those that raise the open question below. So
-are programs with a loop that always ends with `break` in its first run. LLVM and
-rs assume that a loop can repeat, and may reject a safe one. An arrow loan ends when
+move error and a borrow error, and those that raise the open question below. An arrow loan ends when
 its variable is set again or goes out of scope, and a compiler may end it at the last
 use; a program is kept only if both readings give the same verdict. Programs that
 write, move or lend a variable that may be borrowing are thrown away too. In the same
@@ -70,7 +68,9 @@ way, a compiler may assume that any statement in a `try` can throw, and that an 
 can pass a `catch`.
 
 A dialect lists parts that its compiler does not support yet under
-`random_skip`, each with a reason: `arrow`, `loan`, `jump` (`break` and `continue`), `mail` (received objects),
+`random_skip`, each with a reason: `arrow`, `loan`, `jump` (`break` and `continue`), `leave` (a
+loop that always ends with `break` in its first run, or that moves an outer object and then
+leaves; a compiler that assumes every loop can repeat rejects safe ones), `mail` (received objects),
 `match`, `replace` (a new value for a variable), `send`, `try` or `value` (`if` and `match` that give a value).
 
 To look at a failing program, open `out-rs/random/programs/<case>.atto`. If the
@@ -132,11 +132,14 @@ These numbers cover these programs only and are not proof of a complete checker.
 
 ## Left out on purpose
 
-Moving an outer owner and then leaving the loop with `break` is not a case.
-The graph of such a program is safe, and the reference engine accepts it.
-`language/ownership-lifetimes-v1.json` in atto-spec says that "repeated positions
-cannot move outer owner", and rs and java reject it. Add the case when atto-spec
-settles whether the exit makes a difference.
+A loop may move an outer object if that path then always leaves the loop with
+`break`. The project owner decided this in January 2027; the change to
+`language/ownership-lifetimes-v1.json` in atto-spec is still to come. The random
+programs have such loops, and a dialect whose compiler still rejects them lists
+`leave` under `random_skip`. Written cases will follow.
+
+A loop that moves an outer object and gives the variable a new value before the
+next round is still open, so no program does that.
 
 ## Change it
 
