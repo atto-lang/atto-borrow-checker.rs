@@ -171,7 +171,9 @@ On java and graal an actor may not use a class of its own file. If a dialect has
 `library/<case>.atto` and imports them. The report tool then needs `--link-imports`
 ([atto-source.java#4462](https://github.com/atto-lang/atto-source.java/pull/4462),
 [atto-source.graal#166](https://github.com/atto-lang/atto-source.graal/pull/166)), and it
-has no graph for such a program.
+has no graph for such a program. The program calls the helpers by their plain name, which
+needs [atto-source.java#4450](https://github.com/atto-lang/atto-source.java/pull/4450) and
+[atto-source.graal#160](https://github.com/atto-lang/atto-source.graal/pull/160).
 
 `known_codes` lists diagnostics of rules that only one compiler has. Refusing a program
 with one of them is a known failure. Accepting a program that must be rejected never is.

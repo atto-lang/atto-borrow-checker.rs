@@ -64,8 +64,6 @@ struct Library {
     class: String,
     /// The line that imports the helper `$1` from the file `$2`.
     helper: String,
-    /// How the program then names the helper `$1`.
-    call: String,
 }
 
 pub struct Programs {
@@ -211,7 +209,6 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
             library = Some(Library {
                 class: l.str("class")?.to_string(),
                 helper: l.str("helper")?.to_string(),
-                call: l.str("call")?.to_string(),
             });
             l.finish()?;
         }
@@ -290,23 +287,6 @@ fn calls(text: &str, helper: &str) -> bool {
         let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
         !before.is_some_and(word) && text[at + helper.len()..].starts_with('(')
     });
-}
-
-/// `text` with every call of `helper` written as `call`.
-fn rename_calls(text: &str, helper: &str, call: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find(helper) {
-        let end = at + helper.len();
-        let before = rest[..at].bytes().next_back();
-        let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-        out.push_str(&rest[..at]);
-        let whole = !before.is_some_and(word) && rest[end..].starts_with('(');
-        out.push_str(if whole { call } else { helper });
-        rest = &rest[end..];
-    }
-    out.push_str(rest);
-    return out;
 }
 
 /// Is the body of this case the `receive` of an actor? It then names the mail.
@@ -388,7 +368,6 @@ pub fn render(programs: &Programs, dialect: &str, case: &Case) -> Result<Rendere
             if let Some(library) = library {
                 let line = library.helper.replace("$1", name).replace("$2", &file);
                 imports.push_str(&format!("{line}\n"));
-                body = rename_calls(&body, name, &library.call.replace("$1", name));
                 out.push_str("pub ");
             }
             match text {

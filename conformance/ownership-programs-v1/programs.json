@@ -136,8 +136,7 @@
       },
       "library": {
         "class": "import class C from \"$1\";",
-        "helper": "import fnc $1 from \"$2\";",
-        "call": "imports::$1"
+        "helper": "import fnc $1 from \"$2\";"
       },
       "helpers": {
         "look": "fnc look(C c): int { return c.x; }",

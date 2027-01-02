@@ -409,10 +409,7 @@ fn a_java_program_with_an_actor_has_its_class_in_a_second_file() {
         panic!("one file");
     };
     assert!(source.starts_with(&format!("import class C from \"./library/{id}.atto\";\n")));
-    assert!(
-        source.contains("import fnc eat from ")
-            && source.contains("imports::eat(take! mail.value)")
-    );
+    assert!(source.contains("import fnc eat from ") && source.contains(" eat(take! mail.value)"));
     assert!(source.contains("define actor Worker as") && !source.contains("define class"));
     assert!(library.starts_with("pub define class C as\n") && library.contains("\npub fnc eat("));
     assert!(!library.contains("actor") && !library.contains("main"));
