@@ -32,7 +32,7 @@ fn replacement_permission_is_independent_of_permission_to_write_fields() {
             errors(&format!(
                 "fnc update({mode}Parcel row): void {{ set row.id <- 4; }}"
             )),
-            ["E_BORROW"]
+            ["E_MUTABILITY"]
         );
     }
     for mode in ["mut ", "rebind mut "] {

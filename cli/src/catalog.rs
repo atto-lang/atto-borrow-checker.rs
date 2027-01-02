@@ -27,7 +27,7 @@ const SIGNATURES: &str = "decisions/2026-12-31-ownership-operators-call-site-onl
 pub const SOURCE: &[Entry] = &[
     Entry {
         code: "E_BORROW",
-        title: "Loans overlap or a read-only loan is used to write or transfer",
+        title: "Loans overlap or a read-only loan is transferred",
         detail: "A loan made for a call lasts until the call returns, and arguments run in source order. An owner that is already lent to an earlier argument cannot be moved or lent for writing by a later one. `take!` also needs a parameter marked `mut` or `rebind`; a plain `T x` is a read loan.",
         wrong: "fnc read(Item x): int { return x.id; }\nread(take! item);",
         right: "read(item);",
@@ -51,11 +51,19 @@ pub const SOURCE: &[Entry] = &[
     },
     Entry {
         code: "E_MOVED",
-        title: "A value is used after `take!` moved it",
-        detail: "`take!` transfers ownership and ends the source binding. Use the new owner, or lend the value instead of moving it.",
+        title: "A value is used after a transfer",
+        detail: "`take!` transfers ownership at a call. An independent task captures a non-copyable owner at submission. Either transfer ends the original binding.",
         wrong: "val second = take! first;\nreturn first.value;",
         right: "val second = take! first;\nreturn second.value;",
         spec: "spec/04-ownership-and-memory.md",
+    },
+    Entry {
+        code: "E_IMMUTABLE_REBIND",
+        title: "Replacing a parameter needs `rebind`",
+        detail: "`mut` permits writing fields. To replace the whole binding with `set`, declare it with `rebind`.",
+        wrong: "fnc replace(mut Box p): void { set p <- new Box(); }",
+        right: "fnc replace(rebind Box p): void { set p <- new Box(); }",
+        spec: "decisions/2026-12-31-ownership-operators-call-site-only.md",
     },
     Entry {
         code: "E_OWNERSHIP",
@@ -63,6 +71,14 @@ pub const SOURCE: &[Entry] = &[
         detail: "A function that moves an incoming value cannot be called with a loan. Transfer the value and stop using the original binding.",
         wrong: "fnc relay(mut Item x): void { send(take! x); }\nrelay(borrow! item);",
         right: "relay(take! item);",
+        spec: CALLS,
+    },
+    Entry {
+        code: "E_MUTABILITY",
+        title: "Writing through a parameter needs mut",
+        detail: "A plain parameter lends read access. rebind allows local replacement of a parameter. Only mut or rebind mut allows writing a field of the object.",
+        wrong: "fnc update(rebind Item x): void { set x.id <- 4; }",
+        right: "fnc update(mut Item x): void { set x.id <- 4; }",
         spec: CALLS,
     },
     Entry {
