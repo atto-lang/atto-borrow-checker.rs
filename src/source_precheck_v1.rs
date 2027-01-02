@@ -5,8 +5,8 @@
 //! without parsing or type checking. It catches obvious issues only:
 //! unbalanced delimiters, unterminated strings/comments, unused local
 //! bindings, and qualified references through a namespace alias that
-//! was never imported. It also runs the ownership rules that one file is
-//! enough to decide (`source_ownership_v1`). It is deliberately conservative and fail-closed
+//! was never imported. It also runs source ownership checks with optional
+//! direct module contracts (`source_ownership_v1`). It is deliberately conservative and fail-closed
 //! on constructs it cannot lex (backtick templates, for example, are
 //! treated as opaque literals whose contents are never scanned).
 //!
@@ -92,7 +92,7 @@ fn is_letter(ch: char) -> bool {
 /// Lex `source` into tokens, recording syntax findings for unbalanced
 /// delimiters and unterminated strings/comments. Returns `None` when
 /// the source exceeds [`MAX_SOURCE_BYTES`].
-fn tokenize(source: &str) -> Option<(Vec<Token>, Vec<Finding>)> {
+pub(crate) fn tokenize(source: &str) -> Option<(Vec<Token>, Vec<Finding>)> {
     if source.len() > MAX_SOURCE_BYTES {
         return None;
     }
@@ -862,6 +862,17 @@ pub fn check_source(source: &str) -> Option<Vec<Finding>> {
 /// Run the lexical pre-checks and the source ownership rules over `source`.
 /// Returns `None` when the source exceeds [`MAX_SOURCE_BYTES`].
 pub fn check_source_with(source: &str, options: SourceOptions) -> Option<Vec<Finding>> {
+    check_source_with_modules(source, options, |_| None)
+}
+
+/// Also use direct, unambiguous local module declarations provided by the caller.
+/// This function never reads the filesystem. The resolver must enforce package
+/// boundaries, returning None for imports that it cannot resolve safely.
+pub fn check_source_with_modules(
+    source: &str,
+    options: SourceOptions,
+    load: impl FnMut(&str) -> Option<String>,
+) -> Option<Vec<Finding>> {
     let (tokens, mut findings) = tokenize(source)?;
     let aliases = imported_aliases(&tokens);
     let bindings = local_bindings(&tokens);
@@ -946,7 +957,7 @@ pub fn check_source_with(source: &str, options: SourceOptions) -> Option<Vec<Fin
         }
     }
 
-    for mut finding in crate::source_ownership_v1::check(&tokens) {
+    for mut finding in crate::source_ownership_v1::check(&tokens, load) {
         if options.allow_legacy_syntax
             && matches!(
                 finding.code.as_str(),

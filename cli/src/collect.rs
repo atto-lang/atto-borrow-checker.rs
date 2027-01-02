@@ -26,6 +26,51 @@ pub fn read_bounded(path: &str, limit: usize, what: &str) -> Result<String, Stri
     String::from_utf8(bytes).map_err(|_| format!("{name}: {what} is not UTF-8"))
 }
 
+/// Read one direct, explicit relative source import from the same package.
+/// Never resolve an import against stdin, a symlink or a nested package.
+pub fn relative_module(input: &str, relative: &str, limit: usize) -> Option<String> {
+    if input == "-"
+        || !(relative.starts_with("./") || relative.starts_with("../"))
+        || !relative.ends_with(".atto")
+        || relative.len() > 4096
+    {
+        return None;
+    }
+    let input = Path::new(input);
+    if !input.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut root = input.canonicalize().ok()?.parent()?.to_owned();
+    let package = root
+        .ancestors()
+        .find(|dir| {
+            dir.join(".atto.pkg.toml")
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+        })?
+        .to_owned();
+    for part in Path::new(relative).components() {
+        match part {
+            std::path::Component::CurDir => continue,
+            std::path::Component::ParentDir if root != package => {
+                root.pop();
+            }
+            std::path::Component::Normal(name) => {
+                root.push(name);
+                let item = root.symlink_metadata().ok()?;
+                if item.is_symlink() || (item.is_dir() && root.join(".atto.pkg.toml").exists()) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if !root.is_file() {
+        return None;
+    }
+    read_bounded(root.to_str()?, limit, "module").ok()
+}
+
 /// Expand directories to the `.atto` files below them, sorted by path.
 ///
 /// Hidden folders, `target` and `node_modules` are skipped, and links are not

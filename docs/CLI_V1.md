@@ -28,12 +28,14 @@ atto-borrow-check capabilities                       # features, for tools
 
 | Command | What it decides | What a clean result means |
 | --- | --- | --- |
-| `check` | Rules that one source file is enough to decide | None of those rules is broken. It is **not** a proof that the program is safe. |
+| `check` | Source rules, including direct module contracts where available | No violation of the checked rules was found. A clean report alone cannot establish safety. |
 | `verify-mir` | The canonical ownership and loan rules over one `atto-borrow-mir-v1` function | The reference checker accepts that function as exported. It does not show that the export matches the source. |
 
 JSON output says which one ran in `summary.assurance`: `source-rules` or `canonical-mir`.
 
-`check` stays silent when it cannot decide, for example when a name is overloaded, the callee is in another file, or a move happens on only one branch.
+`check` covers actor receive bodies as well as functions. For an explicit relative `import module` ending in `.atto`, the CLI can read a unique public function in a single module of the same package. A direct `take!` of a whole incoming parameter requires a transfer at the call. Read-only parameters still accept ordinary implicit loans.
+
+The source pass considers at most 32 direct imports per file. It skips links, other packages and unresolved or ambiguous calls. It does not recurse through dependencies or add imported files to the report. Stdin has no package context. Use typed MIR to check control flow and ownership facts beyond this lexical analysis.
 
 A directory is searched for `.atto` files in a stable order. Hidden folders, `target` and `node_modules` are skipped and links are not followed. A directory without `.atto` files is an error, so a wrong path cannot look like a clean project.
 
@@ -81,6 +83,7 @@ For `verify-mir`, line and column are the block and operation, counted from 1. B
 | `E_BORROW_MUT_REQUIRED` | A new owner is passed bare to a `mut` parameter |
 | `E_BORROW` | `take! x` targets a read-only parameter, or loans in one call overlap |
 | `E_MOVED` | A binding is used after `take!` on the same path |
+| `E_OWNERSHIP` | The callee moves a parameter that the caller only lent |
 | `E_SOURCE_BUDGET` | The file nests too deeply to finish the ownership rules |
 | `E_UNBALANCED_DELIMITER`, `E_UNTERMINATED_STRING`, `E_UNTERMINATED_COMMENT` | The file cannot be read as tokens |
 | `W_UNUSED_BINDING` | A local `let` or `var` is never used |
