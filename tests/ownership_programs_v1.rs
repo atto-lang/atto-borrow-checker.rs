@@ -122,7 +122,7 @@ fn the_corpus_is_balanced_and_names_real_compilers() {
     // The cases in which an actor is sent an object. The C++ compiler also refuses every
     // `susp` declaration (8 cases), and has no `<-` (1 case).
     for (dialect, count) in [
-        ("java", 19),
+        ("java", 0),
         ("llvm", 28),
         ("rs", 19),
         ("cranelift", 0),
@@ -330,12 +330,10 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
         assert!(uses("break;") && uses("continue;") && uses("for (let int n"));
         let arrows = dialect != "llvm";
         assert_eq!(uses("set c") && uses("<<bind "), arrows);
-        assert_eq!(uses("<<send "), dialect == "cranelift");
-        assert_eq!(uses("<<send mail>>"), dialect == "cranelift");
-        assert_eq!(
-            uses("let mut C c0 = <<take mail>>;"),
-            dialect == "cranelift"
-        );
+        let sends = ["java", "cranelift"].contains(&dialect);
+        assert_eq!(uses("<<send "), sends);
+        assert_eq!(uses("<<send mail>>"), sends);
+        assert_eq!(uses("let mut C c0 = <<take mail>>;"), sends);
         for text in ["throw ", "try {", "} finally {"] {
             assert_eq!(uses(text), dialect != "llvm", "{text}");
         }
@@ -394,4 +392,23 @@ fn random_skip_names_known_parts_and_gives_a_reason() {
     assert!(with("\"why\""));
     assert!(!with("null"));
     assert!(!with("\"why\", \"lend\": \"why\""));
+}
+
+/// A rule that only one compiler has may refuse a program, but never excuses
+/// an accepted one or another diagnostic.
+#[test]
+fn a_known_code_excuses_only_a_refusal_with_that_code() {
+    let programs = corpus();
+    let outcome = |id: &str, code: Option<&str>| {
+        return outcomes(&programs, &[record(id, "main", code, None)])[id];
+    };
+    let (ok, reject) = ("ok-shared-twice", "reject-read-after-move");
+    assert_eq!(outcome(ok, Some("E_LOAN_SUSPEND")), Outcome::KnownFailure);
+    assert_eq!(
+        outcome(reject, Some("E_LOAN_SUSPEND")),
+        Outcome::KnownFailure
+    );
+    assert_eq!(outcome(ok, Some("E_MOVED")), Outcome::WrongVerdict);
+    assert_eq!(outcome(reject, None), Outcome::WrongVerdict);
+    assert_eq!(outcome(ok, None), Outcome::PassWithoutGraph);
 }

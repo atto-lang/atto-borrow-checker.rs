@@ -51,6 +51,9 @@ pub struct Dialect {
     helpers: BTreeMap<String, Option<String>>,
     /// Cases this compiler is known to get wrong, with the reason.
     pub known: BTreeMap<String, String>,
+    /// Diagnostics of rules that only this compiler has, with the reason. It may
+    /// refuse any program with one of them, so that is not a new failure.
+    known_codes: BTreeMap<String, String>,
 }
 
 pub struct Programs {
@@ -190,6 +193,13 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
                 known.insert(id, reason);
             }
         }
+        let mut known_codes = BTreeMap::new();
+        if let Some(value) = d.opt("known_codes") {
+            for (code, reason) in table(value, &at)? {
+                let reason = reason.ok_or_else(|| wire(&at, "a known code needs a reason"))?;
+                known_codes.insert(code, reason);
+            }
+        }
         // Parts that random programs leave out, each with a reason.
         if let Some(value) = d.opt("random_skip") {
             let parts = table(value, &at)?;
@@ -211,6 +221,7 @@ pub fn decode(value: &Json) -> Result<Programs, WireError> {
             spell,
             helpers,
             known,
+            known_codes,
         };
         dialects.insert(name.clone(), dialect);
     }
@@ -469,7 +480,9 @@ pub fn judge(
             return Err(wire(id, format!("repeated function {:?}", record.function)));
         }
     }
-    let known = &programs.dialects[dialect].known;
+    let Dialect {
+        known, known_codes, ..
+    } = &programs.dialects[dialect];
     return Ok(programs
         .cases
         .iter()
@@ -477,7 +490,18 @@ pub fn judge(
             let (mut outcome, mut detail) = match &sources[case.id.as_str()] {
                 Rendered::Gap(missing) => (Outcome::Gap, format!("no spelling for {missing}")),
                 Rendered::Source(_) => {
-                    judge_case(programs, case, by_case.get(case.id.as_str()), mode)
+                    let functions = by_case.get(case.id.as_str());
+                    let (outcome, detail) = judge_case(programs, case, functions, mode);
+                    let refusal = functions
+                        .into_iter()
+                        .flat_map(BTreeMap::values)
+                        .find_map(|record| known_codes.get(record.local.code.as_deref()?));
+                    match (outcome, refusal) {
+                        (Outcome::WrongVerdict | Outcome::WrongCode, Some(reason)) => {
+                            (Outcome::KnownFailure, format!("{reason} ({detail})"))
+                        }
+                        _ => (outcome, detail),
+                    }
                 }
             };
             if let Some(reason) = known.get(&case.id) {

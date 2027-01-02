@@ -86,7 +86,7 @@ compiler is wrong, add a short version of it to `programs.json`.
 | `PASS` | no | Right verdict and code, and the exported graph gives the same answer |
 | `PASS_WITHOUT_GRAPH` | with `--require-graphs` | Right verdict and code, with no graph to confirm it |
 | `GAP` | no | The compiler has no spelling for an operation in this case |
-| `KNOWN_FAILURE` | no | Listed under `known` with a reason, and still wrong |
+| `KNOWN_FAILURE` | no | Listed under `known` with a reason, and still wrong, or refused with a diagnostic listed under `known_codes` |
 | `KNOWN_FAILURE_FIXED` | yes | Listed under `known` but right now, so remove the entry |
 | `WRONG_VERDICT`, `WRONG_CODE` | yes | The compiler gives another answer |
 | `GRAPH_DISAGREES` | yes | The compiler is right, but its exported graph says otherwise |
@@ -96,20 +96,20 @@ compiler is wrong, add a short version of it to `programs.json`.
 A graph counts only if its source hash matches the program that this command
 renders. A report from another compiler, or one that mixes compiler commits, is refused.
 
-## Results on 1 January 2027
+## Results on 2 January 2027
 
 | Compiler | Pass | Pass without graph | Gap | Known failure |
 | --- | --- | --- | --- | --- |
-| java | 44 | 23 | 19 | 4 |
+| java | 37 | 48 | 0 | 5 |
 | llvm | 62 | 0 | 28 | 0 |
 | rs | 55 | 16 | 19 | 0 |
 | cranelift | 90 | 0 | 0 | 0 |
 | llvm-actors | 90 | 0 | 0 | 0 |
-| rs-nominal | 76 | 14 | 0 | 0 |
+| rs-nominal | 90 | 0 | 0 | 0 |
 | net | 15 | 70 | 0 | 5 |
 
-19 gaps are the cases in which an actor is sent an object. java refuses to let an
-actor use a class from its own file, and the C++ compiler has no general actors. java rejects 4 valid cases, listed under
+19 gaps are the cases in which an actor is sent an object. The C++ compiler has no general
+actors, and these programs are not written for `rs` yet. java rejects 5 valid cases, listed under
 `known`; no compiler accepts a program that must be rejected. 8 of the rs cases
 without a graph are rejected inside a loop body: the export stops at the error,
 and a graph that stops there cannot say whether the loop repeats.
@@ -122,20 +122,20 @@ Random programs, seed 1, 1,000 each:
 
 | Compiler | Right | Of those, confirmed by a graph | Left out |
 | --- | --- | --- | --- |
-| java | 1,000 | 74 | named loans, sends, mail |
-| llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables, sends, mail |
-| rs | 1,000 | 275 | sends, mail |
-| cranelift | 1,000 | 959 | nothing |
-| llvm-actors | 1,000 | 625 | nothing |
-| rs-nominal | 1,000 | 380 | nothing |
+| java | 997, and 3 known refusals | 9 | named loans |
+| llvm | 1,000 | 1,000 | arrows, `match`, `try`, new values for variables, objects chosen by an `if` value, arrays, sends, mail |
+| rs | 1,000 | 259 | objects chosen by an `if` value, arrays, sends, mail |
+| cranelift | 1,000 | 1,000 | nothing |
+| llvm-actors | 1,000 | 522 | nothing |
+| rs-nominal | 1,000 | 522 | nothing |
 | net | 1,000 | 2 | named loans |
 
-The rows need atto-source.llvm daa364c893, atto-source.java d5f9fa9f,
-atto-source.rs with [#2584](https://github.com/atto-lang/atto-source.rs/pull/2584)
-(`rs-nominal`: [#2596](https://github.com/atto-lang/atto-source.rs/pull/2596)) and
-atto-source.cranelift with
-[#1365](https://github.com/atto-lang/atto-source.cranelift/pull/1365), or newer. Older versions reject some valid programs. `llvm-actors` and
-`rs-nominal` have fewer graphs until the next copy of the cranelift frontend.
+These are the commits behind the numbers: atto-source.java 3df60165, atto-source.llvm 869db2b7
+(`llvm`) and da743d4e (`llvm-actors`), atto-source.rs 2e211ef4 (`rs`) and e8270266 (`rs-nominal`),
+atto-source.cranelift 12db5100 and atto-source.net 67d710eb. Older versions may reject valid
+programs, and `llvm-actors` before atto-source.llvm#2999 accepted 7 of these 1,000 that are wrong.
+`llvm-actors` and `rs-nominal` have fewer graphs than `cranelift` until they copy
+[atto-source.cranelift#1429](https://github.com/atto-lang/atto-source.cranelift/pull/1429).
 
 `net` exports a graph only for a few functions, so most of its rows have none. Its 5
 known failures are valid programs that it refuses, because a named loan
@@ -163,6 +163,18 @@ The random programs have such loops too. The step of a `for` whose body always l
 the loop never runs. No rule says whether a compiler may still check it, so no random
 program has one. Nor does one move an outside object and give the variable a new value
 in the same loop.
+
+## Rules of one compiler
+
+The java and graal rows need
+[atto-source.java#4465](https://github.com/atto-lang/atto-source.java/pull/4465) and
+[atto-source.graal#169](https://github.com/atto-lang/atto-source.graal/pull/169), or newer.
+Before those, an actor could not use a class of its own file.
+
+`known_codes` lists diagnostics of rules that only one compiler has. Refusing a program
+with one of them is a known failure. Accepting a program that must be rejected never is.
+java has one: in a function that may wait, no named loan may be live at the end of a
+loop round (`E_LOAN_SUSPEND`).
 
 ## Arrays of objects
 
