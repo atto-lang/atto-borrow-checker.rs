@@ -330,6 +330,10 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
         assert!(uses("break;") && uses("continue;") && uses("for (let int n"));
         let arrows = dialect != "llvm";
         assert_eq!(uses("set c") && uses("<<bind "), arrows);
+        let has_value = !["llvm", "rs"].contains(&dialect);
+        for text in ["set k <- try", "catch (Error e", "finally"] {
+            assert_eq!(uses(text), has_value, "{text}");
+        }
         let sends = ["java", "cranelift"].contains(&dialect);
         assert_eq!(uses("<<send "), sends);
         assert_eq!(uses("<<send mail>>"), sends);

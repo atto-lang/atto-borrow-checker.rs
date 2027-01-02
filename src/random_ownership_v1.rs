@@ -51,6 +51,8 @@ pub struct Skip {
     pub arrow: bool,
     /// `try` with `catch` and `finally`, and `throw`.
     pub try_: bool,
+    /// `try … end`, which gives a value.
+    pub try_value: bool,
     /// Sending an object to an actor.
     pub send: bool,
     /// A program that is the `receive` of an actor and uses the object it was sent.
@@ -69,9 +71,21 @@ pub struct Skip {
 }
 
 impl Skip {
-    pub const NAMES: [&'static str; 13] = [
-        "array", "arrow", "beside", "for", "jump", "leave", "loan", "mail", "match", "replace",
-        "send", "try", "value",
+    pub const NAMES: [&'static str; 14] = [
+        "array",
+        "arrow",
+        "beside",
+        "for",
+        "jump",
+        "leave",
+        "loan",
+        "mail",
+        "match",
+        "replace",
+        "send",
+        "try",
+        "try_value",
+        "value",
     ];
 
     pub fn of<'a>(names: impl Iterator<Item = &'a str>) -> Result<Skip, String> {
@@ -90,6 +104,7 @@ impl Skip {
                 "replace" => skip.replace = true,
                 "send" => skip.send = true,
                 "try" => skip.try_ = true,
+                "try_value" => skip.try_value = true,
                 "value" => skip.value = true,
                 _ => return Err(format!("random_skip: unknown part {name:?}")),
             }
@@ -229,6 +244,13 @@ enum Stmt {
     /// `try`, its `catch` block and its `finally` block. An empty last block
     /// means that there is no `finally`.
     Try(Vec<Stmt>, Vec<Stmt>, Vec<Stmt>),
+    /// A `try … end` whose value goes into the new variable `into`, or is the
+    /// next number. The one part is the same `try` as a statement, in which the
+    /// body and the handler end with what gives the value.
+    Tried {
+        into: Option<Var>,
+        parts: Vec<Stmt>,
+    },
     Throw,
     Break,
     Continue,
@@ -357,6 +379,71 @@ impl Writer {
             .collect();
         scope.extend(into);
         return Stmt::Value { into, limit, arms };
+    }
+
+    /// A `try` that gives a number, or an owner for a new variable.
+    fn tried(&mut self, scope: &mut Vec<Var>, owner: Var) -> Stmt {
+        let into = (self.random.below(2) == 0).then(|| self.declare(Kind::Owner));
+        // Plain statements only. No `return` or `throw` may end a block here,
+        // because the value comes after it.
+        let inner = std::mem::replace(&mut self.in_last, true);
+        let mut body = self.plain(scope);
+        if self.random.below(2) == 0 {
+            let limit = 1 + self.random.below(6) as u64;
+            body.push(Stmt::If(limit, vec![Stmt::Throw], Vec::new()));
+            body.extend(self.plain(scope));
+        }
+        body.push(self.given(scope, owner, into, &body));
+        let mut handler = self.plain(scope);
+        handler.push(self.given(scope, owner, into, &handler));
+        let last = match self.random.below(3) {
+            0 => self.plain(scope),
+            _ => Vec::new(),
+        };
+        self.in_last = inner;
+        scope.extend(into);
+        let parts = vec![Stmt::Try(body, handler, last)];
+        return Stmt::Tried { into, parts };
+    }
+
+    /// Up to two statements that hold no others.
+    fn plain(&mut self, scope: &[Var]) -> Vec<Stmt> {
+        let length = self.random.below(3);
+        return self.block(scope, 3, length, false);
+    }
+
+    /// What gives the value at the end of `block`. It may use an owner that the
+    /// block has made.
+    fn given(&mut self, scope: &[Var], owner: Var, into: Option<Var>, block: &[Stmt]) -> Stmt {
+        let mut scope = scope.to_vec();
+        for statement in block {
+            match statement {
+                Stmt::New(var) | Stmt::Move { into: var, .. } => scope.push(*var),
+                _ => {}
+            }
+        }
+        let from = self
+            .pick(&scope, |kind| kind == Kind::Owner)
+            .unwrap_or(owner);
+        let any = self.pick(&scope, |_| true).unwrap_or(owner);
+        let Some(into) = into else {
+            return match self.random.below(3) {
+                0 => Stmt::Read(any),
+                1 => Stmt::Method {
+                    on: any,
+                    write: false,
+                },
+                _ => self.call(&scope, owner, false),
+            };
+        };
+        return match self.random.below(3) {
+            0 => Stmt::New(into),
+            roll => Stmt::Move {
+                into,
+                from,
+                call: roll == 1,
+            },
+        };
     }
 
     /// A call that borrows an object while another argument makes a choice.
@@ -509,6 +596,11 @@ impl Writer {
             }
             if !self.skip.value && self.random.below(10) == 0 {
                 let statement = self.value(&mut scope, owner, false);
+                out.push(statement);
+                continue;
+            }
+            if !self.skip.try_value && depth < 3 && self.random.below(10) == 0 {
+                let statement = self.tried(&mut scope, owner);
                 out.push(statement);
                 continue;
             }
@@ -748,7 +840,9 @@ impl<'a> Graph<'a> {
                     let arms: Vec<&[Stmt]> = arms.iter().map(Vec::as_slice).collect();
                     at = self.arms(&arms, at, exits)?;
                 }
-                Stmt::Beside { parts, .. } | Stmt::List { parts, .. } => {
+                Stmt::Beside { parts, .. }
+                | Stmt::List { parts, .. }
+                | Stmt::Tried { parts, .. } => {
                     at = self.block(parts, at, exits)?;
                 }
                 Stmt::Each {
@@ -883,6 +977,7 @@ fn declared(block: &[Stmt], out: &mut Vec<Var>) {
             }
             Stmt::Match(arms) => arms.iter().for_each(|arm| declared(arm, out)),
             Stmt::Value { into, .. } => out.extend(into),
+            Stmt::Tried { parts, .. } => declared(parts, out),
             Stmt::While(_, body)
             | Stmt::For(_, _, body)
             | Stmt::Beside { parts: body, .. }
@@ -1115,6 +1210,7 @@ fn step(
         | Stmt::While(..)
         | Stmt::For(..)
         | Stmt::Try(..)
+        | Stmt::Tried { .. }
         | Stmt::Throw
         | Stmt::Break
         | Stmt::Continue => {}
@@ -1133,7 +1229,7 @@ fn moves_outer_owner(block: &[Stmt], first_inner: Option<Var>) -> bool {
         Stmt::Match(arms) | Stmt::Value { arms, .. } => {
             arms.iter().any(|arm| moves_outer_owner(arm, first_inner))
         }
-        Stmt::Beside { parts, .. } | Stmt::List { parts, .. } => {
+        Stmt::Beside { parts, .. } | Stmt::List { parts, .. } | Stmt::Tried { parts, .. } => {
             moves_outer_owner(parts, first_inner)
         }
         Stmt::Each { held, body, .. } => moves_outer_owner(body, Some(*held)),
@@ -1251,6 +1347,7 @@ fn moved_and_filled(block: &[Stmt], gone: &mut BTreeSet<Var>, filled: &mut BTree
             | Stmt::For(_, _, body)
             | Stmt::Beside { parts: body, .. }
             | Stmt::List { parts: body, .. }
+            | Stmt::Tried { parts: body, .. }
             | Stmt::Each { body, .. } => moved_and_filled(body, gone, filled),
             Stmt::Try(body, handler, last) => {
                 for block in [body, handler, last] {
@@ -1333,6 +1430,7 @@ fn can_stay_in_mail(block: &[Stmt]) -> bool {
         | Stmt::For(_, _, body)
         | Stmt::Beside { parts: body, .. }
         | Stmt::List { parts: body, .. }
+        | Stmt::Tried { parts: body, .. }
         | Stmt::Each { body, .. } => can_stay_in_mail(body),
         Stmt::Try(body, handler, last) => [body, handler, last].iter().all(|b| can_stay_in_mail(b)),
         Stmt::Write(var) | Stmt::Replace(var) => *var != 0,
@@ -1545,6 +1643,28 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
                     write_block(last, kinds, first, indent + 1, out);
                 }
                 "}".to_string()
+            }
+            Stmt::Tried { into, parts } => {
+                let [Stmt::Try(body, handler, last)] = &parts[..] else {
+                    unreachable!("one `try`");
+                };
+                out.push(match into {
+                    Some(into) => format!("{pad}let mut C {} = try", name(into)),
+                    None => format!("{pad}set k <- try"),
+                });
+                for (index, block) in [body, handler].into_iter().enumerate() {
+                    if index == 1 {
+                        out.push(format!("{pad}catch (Error e{indent})"));
+                    }
+                    let (given, before) = block.split_last().expect("a value");
+                    write_block(before, kinds, first, indent + 1, out);
+                    out.push(format!("{pad}  {}", value(given)));
+                }
+                if !last.is_empty() {
+                    out.push(format!("{pad}finally"));
+                    write_block(last, kinds, first, indent + 1, out);
+                }
+                "end;".to_string()
             }
             Stmt::Throw => "throw new Error(\"stop\");".to_string(),
             Stmt::Break => "break;".to_string(),
@@ -1955,6 +2075,29 @@ mod tests {
         // `finally` itself may give the owner away.
         let gone = program(vec![], vec![], moved(2, 0), Stmt::Read(0));
         assert_eq!(gone, Some(Some(MOVED)));
+    }
+
+    #[test]
+    fn a_try_value_moves_what_either_body_gives() {
+        let judged = |body: Vec<Stmt>, handler: Vec<Stmt>, last: Stmt| {
+            let parts = vec![Stmt::Try(body, handler, vec![])];
+            let tried = Stmt::Tried {
+                into: Some(1),
+                parts,
+            };
+            return judged(&[Stmt::New(0), tried, last]);
+        };
+        let given = |from| vec![moved(1, from)];
+        let new = || vec![Stmt::New(1)];
+        assert_eq!(judged(given(0), new(), Stmt::Read(1)), Some(None));
+        assert_eq!(judged(given(0), new(), Stmt::Read(0)), Some(Some(MOVED)));
+        assert_eq!(judged(new(), given(0), Stmt::Read(1)), Some(None));
+        // Whether the handler can run is for the compiler to say, unless the
+        // body throws.
+        assert_eq!(judged(new(), given(0), Stmt::Read(0)), None);
+        let throws = Stmt::If(1, vec![Stmt::Throw], vec![]);
+        let body = vec![throws, Stmt::New(1)];
+        assert_eq!(judged(body, given(0), Stmt::Read(0)), Some(Some(MOVED)));
     }
 
     #[test]

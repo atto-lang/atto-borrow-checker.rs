@@ -84,6 +84,7 @@
         "arrow": "`a <- b` does not borrow an object yet",
         "try": "the C++ compiler supports `try` only in a few fixed forms",
         "beside": "it has no such value for an argument yet; see `value`",
+        "try_value": "it has no `try … end` value yet",
         "value": "a value `if` cannot choose an object or move one in a single arm, and there is no `match`",
         "array": "the C++ compiler cannot read a program with an array of objects like these yet"
       }
@@ -118,6 +119,7 @@
         "mail": "not written for this compiler yet",
         "send": "not written for this compiler yet",
         "beside": "it has no such value for an argument yet; see `value`",
+        "try_value": "it has no `try … end` value yet",
         "value": "an arm of a value `if` cannot call a function or move an object, and `match` is not supported",
         "array": "it refuses an array of objects that changes, and a loop over one, as not supported yet"
       }
