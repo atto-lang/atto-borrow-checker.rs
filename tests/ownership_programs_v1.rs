@@ -93,7 +93,7 @@ fn outcomes(programs: &Programs, records: &[BackendRecord]) -> BTreeMap<String, 
 #[test]
 fn the_corpus_is_balanced_and_names_real_compilers() {
     let programs = corpus();
-    assert!(programs.cases.len() >= 76, "corpus shrank");
+    assert!(programs.cases.len() >= 90, "corpus shrank");
     let rejects = programs
         .cases
         .iter()
@@ -119,11 +119,17 @@ fn the_corpus_is_balanced_and_names_real_compilers() {
             .filter(|case| matches!(render(&programs, dialect, case), Ok(Rendered::Gap(_))))
             .count()
     };
-    // The cases in which an actor is sent an object.
-    for dialect in ["java", "llvm", "rs"] {
-        assert_eq!(gaps(dialect), 19, "{dialect}");
+    // The cases in which an actor is sent an object. The C++ compiler also refuses every
+    // `susp` declaration (8 cases), and has no `<-` (1 case).
+    for (dialect, count) in [
+        ("java", 19),
+        ("llvm", 28),
+        ("rs", 19),
+        ("cranelift", 0),
+        ("net", 0),
+    ] {
+        assert_eq!(gaps(dialect), count, "{dialect}");
     }
-    assert_eq!(gaps("cranelift"), 0);
 }
 
 #[test]
@@ -334,10 +340,13 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
             assert_eq!(uses(text), dialect != "llvm", "{text}");
         }
         assert_eq!(uses("<<loan ") && uses("<<loan_mut "), dialect != "java");
-        assert_eq!(uses("c0 = new C();"), dialect != "llvm");
+        assert_eq!(uses("set c0 <- new C();"), dialect != "llvm");
         assert_eq!(uses("do match k over"), dialect != "llvm");
         let values = ["java", "cranelift"].contains(&dialect);
-        assert_eq!(uses("k = if k >") && uses("k = match k over"), values);
+        assert_eq!(
+            uses("set k <- if k >") && uses("set k <- match k over"),
+            values
+        );
         let chosen = |line: &String| line.contains(" = if k > ") && line.contains(" then ");
         for line in programs.cases.iter().flat_map(|case| &case.main) {
             // atto-spec chapter 27: an arm of a value `if` is pure.

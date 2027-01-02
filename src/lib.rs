@@ -1087,6 +1087,20 @@ enum Profile {
     MobileTask,
 }
 
+/// Why a frame that is suspended in this state may not resume on another carrier.
+fn mobile_resume_violation(state: &State) -> Option<&'static str> {
+    // Even an owner only needed for cancellation cleanup travels
+    // with the frame. The actor and its heap identity stay fixed.
+    if state.live.values().any(|owner| !owner.traits.is_send) {
+        return Some("E_TASK_RESUME_SEND");
+    }
+    // A pin alone supplies no continuation address guarantee.
+    if state.live.values().any(|owner| owner.pinned) {
+        return Some("E_TASK_RESUME_PIN");
+    }
+    return None;
+}
+
 fn verify_internal(
     program: &Program,
     sink: Option<&mut dyn FnMut(ShadowEventV0) -> Result<(), Diagnostic>>,
@@ -1331,14 +1345,8 @@ fn verify_internal(
         for (index, op) in block.operations.iter().enumerate() {
             apply(&mut state, op, id, index)?;
             if profile == Profile::MobileTask && matches!(op, Op::Suspend) {
-                // Even an owner only needed for cancellation cleanup travels
-                // with the frame. The actor and its heap identity stay fixed.
-                if state.live.values().any(|owner| !owner.traits.is_send) {
-                    return Err(Diagnostic::at("E_TASK_RESUME_SEND", id, index));
-                }
-                // A pin alone supplies no continuation address guarantee.
-                if state.live.values().any(|owner| owner.pinned) {
-                    return Err(Diagnostic::at("E_TASK_RESUME_PIN", id, index));
+                if let Some(code) = mobile_resume_violation(&state) {
+                    return Err(Diagnostic::at(code, id, index));
                 }
             }
             if let Some(events) = staged_events.as_mut() {
@@ -1403,6 +1411,10 @@ pub mod cyclic_v1;
 /// JSON interchange (`atto-borrow-wire-v1`) between backend compilers and the
 /// canonical checker. Dependency-free, strict, bounded.
 pub mod wire_v1;
+
+/// Proof that accepted programs stay safe across suspension and re-entry.
+#[cfg(test)]
+mod suspension_soundness_v1;
 
 /// Backend conformance: graph corpus (L1) and backend report
 /// cross-verification (L3). See `docs/CONFORMANCE_PLAN.md`.
