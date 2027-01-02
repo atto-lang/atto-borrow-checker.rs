@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 
 use crate::source_precheck_v1::{Finding, Severity, Token, TokenKind};
 
+mod loans;
+
 /// An ownership operator appears in a declaration.
 pub const OPERATOR_IN_SIGNATURE: &str = "E_OWNERSHIP_OPERATOR_IN_SIGNATURE";
 /// `f(mut x)`: `mut` is not a call-site operator.
@@ -147,6 +149,9 @@ fn items(tokens: &[Token], open: usize, close: usize, generics: bool) -> Vec<(us
 struct Formal {
     /// The body transfers the whole incoming binding.
     kept: bool,
+    /// A writable parameter is used after a suspension in this body.
+    across_await: bool,
+    rebind: bool,
     writable: bool,
     /// Accepts `take!`: marked `mut` or `rebind`, or written in the old form.
     consumes: bool,
@@ -175,6 +180,8 @@ fn formal(tokens: &[Token], (from, to): (usize, usize)) -> Formal {
     let rebind = words().any(|name| name == "rebind");
     Formal {
         kept: false,
+        across_await: false,
+        rebind,
         writable,
         consumes: writable || rebind || old,
         scalar: words().any(|name| SCALARS.contains(&name)),
@@ -477,6 +484,9 @@ fn mark_transfers(tokens: &[Token], callable: &mut Callable, work: &Work) {
             }
         }
     }
+    let mut awaiting = false;
+    let mut crossed = false;
+    let mut straight = true;
     for at in open + 1..close {
         // A nested declaration or closure introduces new bindings which this
         // lexical pass cannot distinguish from the incoming ones.
@@ -485,12 +495,19 @@ fn mark_transfers(tokens: &[Token], callable: &mut Callable, work: &Work) {
         {
             break;
         }
+        if awaiting && mark(tokens, at, ';') {
+            crossed = true;
+        }
+        if loans::boundary(tokens, at) {
+            straight = false;
+        }
         let Some(name) = word(tokens, at) else {
             continue;
         };
         if mark(tokens, at - 1, '.') {
             continue;
         }
+        awaiting |= name == "await";
         if mark(tokens, at + 1, '=') && !mark(tokens, at + 2, '=')
             || mark(tokens, at + 1, '<') && mark(tokens, at + 2, '-')
         {
@@ -501,6 +518,10 @@ fn mark_transfers(tokens: &[Token], callable: &mut Callable, work: &Work) {
         {
             if let Some(formal) = formals.get_mut(name) {
                 formal.kept = true;
+            }
+        } else if crossed && straight && !label(tokens, at + 1) {
+            if let Some(formal) = formals.get_mut(name) {
+                formal.across_await = formal.writable;
             }
         }
     }
@@ -712,6 +733,7 @@ pub(crate) fn check(tokens: &[Token], load: impl FnMut(&str) -> Option<String>) 
     let found = callables(tokens, &pair, &work);
     let mut out = Vec::new();
     signature_operators(tokens, &found, &mut out);
+    let declarations = loans::Declarations::collect(tokens, &pair, &work, &mut out);
 
     // A callee is known when the file declares its name exactly once, in any
     // role: overloads, methods and imports of the same name are left alone.
@@ -736,6 +758,7 @@ pub(crate) fn check(tokens: &[Token], load: impl FnMut(&str) -> Option<String>) 
             break;
         }
         let scope = bindings(tokens, callable);
+        let receivers = declarations.check_body(tokens, callable, &scope, &mut out);
         let mut nested = found[index + 1..]
             .iter()
             .take_while(|inner| inner.params.0 < body.1)
@@ -772,7 +795,7 @@ pub(crate) fn check(tokens: &[Token], load: impl FnMut(&str) -> Option<String>) 
             }
             if mark(tokens, at, '(') {
                 if let Some(close) = pair[at].filter(|close| work.spend(close - at)) {
-                    call(tokens, &known, at, close, &scope, &mut out);
+                    call(tokens, &known, at, close, &scope, &receivers, &mut out);
                 }
             }
             at += 1;
@@ -796,6 +819,7 @@ fn call(
     open: usize,
     close: usize,
     scope: &BTreeMap<String, (u32, bool)>,
+    receivers: &loans::Receivers<'_>,
     out: &mut Vec<Finding>,
 ) {
     let Some(callee) = open
@@ -817,8 +841,13 @@ fn call(
         open.checked_sub(3)
             .filter(|&at| at == 0 || !mark(tokens, at - 1, '.'))
             .and_then(|at| word(tokens, at))
-            .filter(|alias| !scope.contains_key(*alias))
-            .and_then(|alias| known.modules.get(alias))
+            .and_then(|alias| {
+                if scope.contains_key(alias) {
+                    receivers.get(alias).copied()
+                } else {
+                    known.modules.get(alias)
+                }
+            })
             .and_then(|module| module.get(callee))
             .and_then(Option::as_ref)
     } else {
@@ -874,7 +903,20 @@ fn call(
                     &tokens[argument.at],
                     OWNERSHIP,
                     format!(
-                        "`{callee}` moves this parameter; pass `take! {}`",
+                        "`{callee}` requires ownership of this parameter. Pass `take! {}`",
+                        argument.name
+                    ),
+                ));
+            } else if formal.across_await
+                && !formal.scalar
+                && argument.usage == Use::Borrow
+                && fresh(&argument.name)
+            {
+                out.push(finding(
+                    &tokens[argument.at],
+                    "E_SUSPEND_WITH_LIVE_LOAN",
+                    format!(
+                        "The writable loan of `{}` remains live across an await in `{callee}`",
                         argument.name
                     ),
                 ));
