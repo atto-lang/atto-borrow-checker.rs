@@ -78,7 +78,8 @@
         "mail": "general actors go through the frontend that the cranelift dialect tests",
         "send": "general actors go through the frontend that the cranelift dialect tests",
         "arrow": "`a <- b` does not borrow an object yet",
-        "try": "the C++ compiler supports `try` only in a few fixed forms"
+        "try": "the C++ compiler supports `try` only in a few fixed forms",
+        "value": "a value `if` cannot choose an object or move one in a single arm, and there is no `match`"
       }
     },
     "rs": {
@@ -107,7 +108,8 @@
       },
       "random_skip": {
         "mail": "not written for this compiler yet",
-        "send": "not written for this compiler yet"
+        "send": "not written for this compiler yet",
+        "value": "an arm of a value `if` cannot call a function or move an object, and `match` is not supported"
       }
     },
     "java": {

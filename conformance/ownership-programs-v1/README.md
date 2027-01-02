@@ -56,7 +56,7 @@ every machine, and the workflow uses seed 1. The results are in `out-rs/random`.
 The programs mix moves, loans, function and method calls, sends to an actor, branches, `match`, loops,
 `break`, `continue`, early returns and new values for old variables. They also use
 `let a <- b` and `set a <- b`, which borrow, `set a <- take! b`, and `try` with
-`catch`, `finally` and `throw`. A third of them are the `receive` of an actor, and their first
+`catch`, `finally` and `throw`, and `if` and `match` that give a number or an object. A third of them are the `receive` of an actor, and their first
 object is the one that it was sent. About half of them must be rejected.
 The expected verdict comes from a small flow analysis in
 `src/random_ownership_v1.rs`. It shares no code with the checker or a compiler.
@@ -73,7 +73,7 @@ can pass a `catch`.
 
 A dialect lists parts that its compiler does not support yet under
 `random_skip`, each with a reason: `arrow`, `loan`, `jump` (`break` and `continue`), `mail` (received objects),
-`match`, `replace` (a new value for a variable), `send` or `try`.
+`match`, `replace` (a new value for a variable), `send`, `try` or `value` (`if` and `match` that give a value).
 
 To look at a failing program, open `out-rs/random/programs/<case>.atto`. If the
 compiler is wrong, add a short version of it to `programs.json`.
