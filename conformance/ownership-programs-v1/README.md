@@ -164,6 +164,21 @@ the loop never runs. No rule says whether a compiler may still check it, so no r
 program has one. Nor does one move an outside object and give the variable a new value
 in the same loop.
 
+## Arrays of objects
+
+A random program may add objects to an array, replace, read and name its elements, move
+the array, and loop over it. The array is lent until the loop ends, because its elements
+are borrowed (atto-spec, chapter 27, loops). Changing or replacing it in the body is
+therefore a borrow error. Moving the array and leaving its own loop at once can be read
+in two ways, so no random program does it.
+
+An array of numbers or strings is not covered. Its elements are copied, and the spec does
+not say whether the body may change such an array.
+
+These programs need [atto-source.java#4430](https://github.com/atto-lang/atto-source.java/pull/4430)
+and the same change in atto-source.graal. Before it, both accepted 5 of 1,000 programs that
+changed an array during its loop. `llvm` and `rs` leave arrays out.
+
 ## Change it
 
 Add a case with an id that starts with `ok-` or `reject-`; a rejection names the
