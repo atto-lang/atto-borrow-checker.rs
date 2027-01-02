@@ -1,7 +1,7 @@
 # Shared ownership programs
 
-76 small programs that ask every Atto compiler the same ownership questions:
-36 valid ones and 40 that must be rejected. Each case has one expected verdict.
+81 small programs that ask every Atto compiler the same ownership questions:
+39 valid ones and 42 that must be rejected. Each case has one expected verdict.
 The body of `main`, or of an actor's `receive`, is written once, with placeholders for the operations that
 compilers still spell differently:
 
@@ -60,7 +60,8 @@ object is the one that it was sent. About half of them must be rejected.
 The expected verdict comes from a small flow analysis in
 `src/random_ownership_v1.rs`. It shares no code with the checker or a compiler.
 Programs without one clear verdict are thrown away: those that deserve both a
-move error and a borrow error, and those that raise the open question below. So
+move error and a borrow error, and those with a loop that moves an outside object and is
+safe only because it then leaves (see below; the shared programs cover that rule). So
 are programs with a loop that always ends with `break` in its first run. LLVM and
 rs assume that a loop can repeat, and may reject a safe one. An arrow loan ends when
 its variable is set again or goes out of scope, and a compiler may end it at the last
@@ -130,13 +131,15 @@ atto-source.cranelift with
 
 These numbers cover these programs only and are not proof of a complete checker.
 
-## Left out on purpose
+## Moving an object out of a loop
 
-Moving an outer owner and then leaving the loop with `break` is not a case.
-The graph of such a program is safe, and the reference engine accepts it.
-`language/ownership-lifetimes-v1.json` in atto-spec says that "repeated positions
-cannot move outer owner", and rs and java reject it. Add the case when atto-spec
-settles whether the exit makes a difference.
+A loop may move an object from outside if it cannot start again after the move:
+`break`, `return` or an error that leaves the loop follows. This is the owner's
+ruling of 1 January 2027, written down in
+[atto-spec#1367](https://github.com/atto-lang/atto-spec/pull/1367). `continue` does not
+count, and `break` ends only its own loop. After the loop the object counts as moved
+if any way out moved it. The cases are `ok-move-then-*`, `reject-move-then-*` and
+`reject-use-after-move-then-break`.
 
 ## Change it
 

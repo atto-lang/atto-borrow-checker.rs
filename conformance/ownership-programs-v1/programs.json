@@ -1065,6 +1065,69 @@
         "eat(<<take mail>>);",
         "look(v);"
       ]
+    },
+    {
+      "id": "ok-move-then-break",
+      "title": "One branch moves an owner from outside the loop and leaves the loop",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "while k < 5 do k = k + 1; if k > 2 do let mut C d = <<take c>>; k = k + d.y; break; fi done",
+        "return k;"
+      ]
+    },
+    {
+      "id": "ok-move-then-always-break",
+      "title": "The loop moves an owner from outside and never starts again",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "while k < 5 do let mut C d = <<take c>>; k = k + d.y; break; done",
+        "return k;"
+      ]
+    },
+    {
+      "id": "ok-move-then-return-in-loop",
+      "title": "A branch moves an owner from outside the loop and returns",
+      "expected": "accept",
+      "diagnostic": null,
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "while k < 5 do k = k + 1; if k > 2 do let mut C d = <<take c>>; return k + d.y; fi done",
+        "return look(<<lend c>>);"
+      ]
+    },
+    {
+      "id": "reject-use-after-move-then-break",
+      "title": "An owner that one way out of the loop has moved is used after the loop",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "while k < 5 do k = k + 1; if k > 2 do let mut C d = <<take c>>; k = k + d.y; break; fi done",
+        "return k + look(<<lend c>>);"
+      ]
+    },
+    {
+      "id": "reject-move-then-break-inner",
+      "title": "`break` leaves only the inner loop, and the outer one moves the owner again",
+      "expected": "reject",
+      "diagnostic": "E_USE_AFTER_MOVE_OR_DROP",
+      "main": [
+        "let mut C c = new C();",
+        "let int k = 0;",
+        "while k < 5 do",
+        "while k < 9 do let mut C d = <<take c>>; k = k + d.y; break; done",
+        "k = k + 1;",
+        "done",
+        "return k;"
+      ]
     }
   ]
 }
