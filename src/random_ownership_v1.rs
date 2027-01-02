@@ -973,16 +973,16 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
             Stmt::Bind { name: to, of } => format!("<<bind {} {}>>", name(to), name(of)),
             Stmt::Lean { name: to, of } => format!("set {} <- {};", name(to), name(of)),
             Stmt::Hand { into, from } => format!("set {} <- <<take {}>>;", name(into), name(from)),
-            Stmt::Read(var) => format!("k = k + {};", field(var)),
+            Stmt::Read(var) => format!("set k <- k + {};", field(var)),
             Stmt::Write(var) => format!("{0}.x = {0}.x + 2;", name(var)),
             Stmt::Method { on, write } => {
                 format!(
-                    "k = k + {}.{}();",
+                    "set k <- k + {}.{}();",
                     name(on),
                     if *write { "grow" } else { "sum" }
                 )
             }
-            Stmt::Replace(var) => format!("{} = new C();", name(var)),
+            Stmt::Replace(var) => format!("set {} <- new C();", name(var)),
             Stmt::Send(var) => format!("<<send {}>>", name(var)),
             Stmt::Call(helper, arguments) => {
                 let (helper, passes) = HELPERS[*helper];
@@ -998,7 +998,7 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
                         return format!("<<{operation} {}>>", name(var));
                     })
                     .collect();
-                format!("k = k + {helper}({});", arguments.join(", "))
+                format!("set k <- k + {helper}({});", arguments.join(", "))
             }
             Stmt::If(limit, yes, no) => {
                 out.push(format!("{pad}if k > {limit} do"));
@@ -1026,7 +1026,7 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
             Stmt::While(counter, body) => {
                 out.push(format!("{pad}let int n{counter} = 0;"));
                 out.push(format!("{pad}while n{counter} < 2 do"));
-                out.push(format!("{pad}  n{counter} = n{counter} + 1;"));
+                out.push(format!("{pad}  set n{counter} <- n{counter} + 1;"));
                 write_block(body, kinds, first, indent + 1, out);
                 "done".to_string()
             }
@@ -1046,7 +1046,7 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
             Stmt::Continue => "continue;".to_string(),
             Stmt::Return(var) if first == First::New => format!("return k + {};", field(var)),
             Stmt::Return(var) => {
-                out.push(format!("{pad}k = k + {};", field(var)));
+                out.push(format!("{pad}set k <- k + {};", field(var)));
                 "return;".to_string()
             }
         };
@@ -1210,13 +1210,13 @@ mod tests {
 
     #[test]
     fn an_owner_replaced_in_a_loop_stays_moved_after_it() {
-        // while ... { c0 = new C(); } return c0.x
+        // while ... { set c0 <- new C(); } return c0.x
         let zero_runs = owner_moved_then(vec![
             Stmt::While(2, vec![Stmt::Replace(0)]),
             Stmt::Return(0),
         ]);
         assert_eq!(verdict(&zero_runs), Some(Some(MOVED)));
-        // while ... { c0 = new C(); k = k + c0.x; } return c1.x
+        // while ... { set c0 <- new C(); set k <- k + c0.x; } return c1.x
         let used_inside = owner_moved_then(vec![
             Stmt::While(2, vec![Stmt::Replace(0), Stmt::Read(0)]),
             Stmt::Return(1),

@@ -340,7 +340,7 @@ fn random_programs_use_the_same_format_and_repeat_for_a_seed() {
             assert_eq!(uses(text), dialect != "llvm", "{text}");
         }
         assert_eq!(uses("<<loan ") && uses("<<loan_mut "), dialect != "java");
-        assert_eq!(uses("c0 = new C();"), dialect != "llvm");
+        assert_eq!(uses("set c0 <- new C();"), dialect != "llvm");
         assert_eq!(uses("do match k over"), dialect != "llvm");
         for case in &programs.cases {
             let text = render(&programs, dialect, case).unwrap();
