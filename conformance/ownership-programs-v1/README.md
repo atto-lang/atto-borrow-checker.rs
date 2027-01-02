@@ -69,7 +69,7 @@ way, a compiler may assume that any statement in a `try` can throw, and that an 
 can pass a `catch`.
 
 A dialect lists parts that its compiler does not support yet under
-`random_skip`, each with a reason: `arrow`, `beside` (a call that lends an object and whose next
+`random_skip`, each with a reason: `array` (arrays of objects and loops over them), `arrow`, `beside` (a call that lends an object and whose next
 argument is an `if` or `match` that may use the same object), `for` (loops with a step that reads
 an object), `loan`, `jump` (`break` and `continue`), `leave` (a
 loop that always ends with `break` in its first run, or that moves an outer object and then
@@ -163,6 +163,22 @@ The random programs have such loops too. The step of a `for` whose body always l
 the loop never runs. No rule says whether a compiler may still check it, so no random
 program has one. Nor does one move an outside object and give the variable a new value
 in the same loop.
+
+## Arrays of objects
+
+A random program may add objects to an array, replace, read and name its elements, move
+the array, and loop over it. The array is lent until the loop ends, because its elements
+are borrowed (atto-spec, chapter 27, loops). Changing or replacing it in the body is
+therefore a borrow error. Moving the array and leaving its own loop at once can be read
+in two ways, so no random program does it.
+
+An array of numbers or strings is not covered. Its elements are copied, and the spec does
+not say whether the body may change such an array.
+
+These programs need [atto-source.java#4430](https://github.com/atto-lang/atto-source.java/pull/4430)
+and [atto-source.graal#154](https://github.com/atto-lang/atto-source.graal/pull/154), or newer.
+Before those, both accepted 5 of 1,000 programs that changed an array during its loop.
+`llvm` and `rs` leave arrays out.
 
 ## Change it
 

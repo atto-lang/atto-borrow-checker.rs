@@ -62,20 +62,23 @@ pub struct Skip {
     pub beside: bool,
     /// `for` loops.
     pub for_: bool,
+    /// Arrays of objects, and loops over them.
+    pub array: bool,
     /// Code that is right only because it always leaves the loop it is in.
     pub leave: bool,
 }
 
 impl Skip {
-    pub const NAMES: [&'static str; 12] = [
-        "arrow", "beside", "for", "jump", "leave", "loan", "mail", "match", "replace", "send",
-        "try", "value",
+    pub const NAMES: [&'static str; 13] = [
+        "array", "arrow", "beside", "for", "jump", "leave", "loan", "mail", "match", "replace",
+        "send", "try", "value",
     ];
 
     pub fn of<'a>(names: impl Iterator<Item = &'a str>) -> Result<Skip, String> {
         let mut skip = Skip::default();
         for name in names {
             match name {
+                "array" => skip.array = true,
                 "arrow" => skip.arrow = true,
                 "beside" => skip.beside = true,
                 "for" => skip.for_ = true,
@@ -98,8 +101,27 @@ impl Skip {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Owner,
+    /// An array, which owns its objects.
+    List,
     ReadLoan,
     WriteLoan,
+}
+
+/// What a statement does with an array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListOp {
+    New,
+    /// Add an object, or put it in the place of the first one. It is new, or
+    /// moved out of the variable.
+    Add(Option<Var>),
+    Set(Option<Var>),
+    /// Read a field of the first object.
+    Read,
+    /// Move the array into a new variable.
+    Move,
+    Replace,
+    /// Name the first object.
+    Loan,
 }
 
 /// Variables are numbered in the order of declaration and never reused.
@@ -183,6 +205,23 @@ enum Stmt {
         parts: Vec<Stmt>,
         bound: bool,
     },
+    /// A statement about the array `list`. The parts do the same with a variable
+    /// that owns one object.
+    List {
+        list: Var,
+        op: ListOp,
+        parts: Vec<Stmt>,
+    },
+    /// A loop over an array. It lends the array until it ends, under the name
+    /// `held`, which is not in the program. `lent` begins that loan and `test`
+    /// uses it before each run. The body starts with the loan of one object.
+    Each {
+        held: Var,
+        list: Var,
+        lent: Vec<Stmt>,
+        test: Vec<Stmt>,
+        body: Vec<Stmt>,
+    },
     While(Var, Vec<Stmt>),
     /// A `for` with a counter. Its step, which the first block holds, runs after
     /// the body and after `continue`, and may use what is outside the loop.
@@ -228,7 +267,12 @@ impl Writer {
         return self.kinds.len() - 1;
     }
 
+    /// A variable that holds one object.
     fn pick(&mut self, scope: &[Var], fits: impl Fn(Kind) -> bool) -> Option<Var> {
+        return self.pick_any(scope, |kind| kind != Kind::List && fits(kind));
+    }
+
+    fn pick_any(&mut self, scope: &[Var], fits: impl Fn(Kind) -> bool) -> Option<Var> {
         let found: Vec<Var> = scope
             .iter()
             .copied()
@@ -332,6 +376,86 @@ impl Writer {
         return Stmt::Beside { parts, bound };
     }
 
+    /// A statement about an array.
+    fn list(&mut self, scope: &mut Vec<Var>, owner: Var, depth: usize) -> Stmt {
+        let Some(list) = self.pick_any(scope, |kind| kind == Kind::List) else {
+            let list = self.declare(Kind::List);
+            scope.push(list);
+            return Stmt::List {
+                list,
+                op: ListOp::New,
+                parts: vec![Stmt::New(list)],
+            };
+        };
+        let roll = self.random.below(12);
+        if roll >= 7 && depth < 3 {
+            let (held, item) = (self.declare(Kind::ReadLoan), self.declare(Kind::ReadLoan));
+            let mut inner = scope.clone();
+            inner.push(item);
+            let length = 1 + self.random.below(4);
+            let mut body = vec![Stmt::Loan {
+                name: item,
+                of: list,
+                write: false,
+            }];
+            body.extend(self.block(&inner, depth + 1, length, true));
+            return Stmt::Each {
+                held,
+                list,
+                lent: vec![Stmt::Bind {
+                    name: held,
+                    of: list,
+                }],
+                test: vec![Stmt::Read(held)],
+                body,
+            };
+        }
+        let (op, parts) = match roll {
+            0..=2 => {
+                let from = (self.random.below(4) != 0).then_some(owner);
+                let mut parts = Vec::new();
+                if let Some(from) = from {
+                    // The place in the array that it goes to.
+                    let into = self.declare(Kind::Owner);
+                    parts.push(Stmt::Move {
+                        into,
+                        from,
+                        call: false,
+                    });
+                }
+                parts.push(Stmt::Write(list));
+                let op = match roll {
+                    0 => ListOp::Set(from),
+                    _ => ListOp::Add(from),
+                };
+                (op, parts)
+            }
+            3 => {
+                let into = self.declare(Kind::List);
+                scope.push(into);
+                let moved = Stmt::Move {
+                    into,
+                    from: list,
+                    call: false,
+                };
+                (ListOp::Move, vec![moved])
+            }
+            4 if !self.skip.replace => (ListOp::Replace, vec![Stmt::Replace(list)]),
+            5 if !self.skip.loan => {
+                let name = self.declare(Kind::ReadLoan);
+                scope.push(name);
+                let loan = Stmt::Loan {
+                    name,
+                    of: list,
+                    write: false,
+                };
+                (ListOp::Loan, vec![loan])
+            }
+            _ => (ListOp::Read, vec![Stmt::Read(list)]),
+        };
+        return Stmt::List { list, op, parts };
+    }
+
     /// A `finally` block for every third `try`, and an empty one for the rest.
     fn last_block(&mut self, scope: &[Var], depth: usize) -> Vec<Stmt> {
         if self.random.below(3) != 0 {
@@ -363,6 +487,14 @@ impl Writer {
                 .unwrap_or(owner);
             if !self.skip.arrow && self.random.below(5) == 0 {
                 let statement = self.arrow(&mut scope, owner);
+                out.push(statement);
+                continue;
+            }
+            // Most programs with an array do several things with it.
+            let has_list = scope.iter().any(|var| self.kinds[*var] == Kind::List);
+            let often = if has_list { 3 } else { 9 };
+            if !self.skip.array && self.random.below(often) == 0 {
+                let statement = self.list(&mut scope, owner, depth);
                 out.push(statement);
                 continue;
             }
@@ -616,7 +748,31 @@ impl<'a> Graph<'a> {
                     let arms: Vec<&[Stmt]> = arms.iter().map(Vec::as_slice).collect();
                     at = self.arms(&arms, at, exits)?;
                 }
-                Stmt::Beside { parts, .. } => at = self.block(parts, at, exits)?,
+                Stmt::Beside { parts, .. } | Stmt::List { parts, .. } => {
+                    at = self.block(parts, at, exits)?;
+                }
+                Stmt::Each {
+                    held,
+                    lent,
+                    test,
+                    body,
+                    ..
+                } => {
+                    at = self.block(lent, at, exits)?;
+                    let test = self.block(test, at, exits)?;
+                    let exit = self.add(None, &[test]);
+                    declared(body, &mut self.nodes[test].ended);
+                    declared(body, &mut self.nodes[exit].ended);
+                    self.nodes[exit].ended.push(*held);
+                    let inner = Exits {
+                        around: Some((test, exit)),
+                        ..exits
+                    };
+                    if let Some(end) = self.block(body, test, inner) {
+                        self.nodes[end].next.push(test);
+                    }
+                    at = exit;
+                }
                 Stmt::While(_, body) => {
                     let test = self.add(None, &[at]);
                     let exit = self.add(None, &[test]);
@@ -727,8 +883,13 @@ fn declared(block: &[Stmt], out: &mut Vec<Var>) {
             }
             Stmt::Match(arms) => arms.iter().for_each(|arm| declared(arm, out)),
             Stmt::Value { into, .. } => out.extend(into),
-            Stmt::While(_, body) | Stmt::For(_, _, body) | Stmt::Beside { parts: body, .. } => {
-                declared(body, out)
+            Stmt::While(_, body)
+            | Stmt::For(_, _, body)
+            | Stmt::Beside { parts: body, .. }
+            | Stmt::List { parts: body, .. } => declared(body, out),
+            Stmt::Each { held, body, .. } => {
+                out.push(*held);
+                declared(body, out);
             }
             Stmt::Try(body, handler, last) => {
                 declared(body, out);
@@ -949,6 +1110,8 @@ fn step(
         | Stmt::Match(..)
         | Stmt::Value { .. }
         | Stmt::Beside { .. }
+        | Stmt::List { .. }
+        | Stmt::Each { .. }
         | Stmt::While(..)
         | Stmt::For(..)
         | Stmt::Try(..)
@@ -970,7 +1133,10 @@ fn moves_outer_owner(block: &[Stmt], first_inner: Option<Var>) -> bool {
         Stmt::Match(arms) | Stmt::Value { arms, .. } => {
             arms.iter().any(|arm| moves_outer_owner(arm, first_inner))
         }
-        Stmt::Beside { parts, .. } => moves_outer_owner(parts, first_inner),
+        Stmt::Beside { parts, .. } | Stmt::List { parts, .. } => {
+            moves_outer_owner(parts, first_inner)
+        }
+        Stmt::Each { held, body, .. } => moves_outer_owner(body, Some(*held)),
         // Variables are numbered in order, so those after the counter are inner.
         Stmt::While(counter, body) | Stmt::For(counter, _, body) => {
             moves_outer_owner(body, Some(*counter))
@@ -1013,7 +1179,7 @@ fn has_loop(block: &[Stmt], fits: &dyn Fn(&[Stmt], bool) -> bool) -> bool {
             .iter()
             .any(|block| has_loop(block, fits)),
         Stmt::Match(arms) => arms.iter().any(|arm| has_loop(arm, fits)),
-        Stmt::While(_, body) => has_loop(body, fits) || fits(body, false),
+        Stmt::While(_, body) | Stmt::Each { body, .. } => has_loop(body, fits) || fits(body, false),
         Stmt::For(_, _, body) => has_loop(body, fits) || fits(body, true),
         _ => false,
     });
@@ -1047,7 +1213,13 @@ fn moves_and_refills(block: &[Stmt]) -> bool {
         Stmt::Try(body, handler, last) => [body, handler, last]
             .iter()
             .any(|block| moves_and_refills(block)),
-        Stmt::While(counter, body) | Stmt::For(counter, _, body) => {
+        Stmt::While(counter, body)
+        | Stmt::For(counter, _, body)
+        | Stmt::Each {
+            held: counter,
+            body,
+            ..
+        } => {
             let (mut gone, mut filled) = (BTreeSet::new(), BTreeSet::new());
             moved_and_filled(body, &mut gone, &mut filled);
             moves_and_refills(body) || gone.intersection(&filled).any(|var| var < counter)
@@ -1075,9 +1247,11 @@ fn moved_and_filled(block: &[Stmt], gone: &mut BTreeSet<Var>, filled: &mut BTree
                     moved_and_filled(arm, gone, filled);
                 }
             }
-            Stmt::While(_, body) | Stmt::For(_, _, body) | Stmt::Beside { parts: body, .. } => {
-                moved_and_filled(body, gone, filled);
-            }
+            Stmt::While(_, body)
+            | Stmt::For(_, _, body)
+            | Stmt::Beside { parts: body, .. }
+            | Stmt::List { parts: body, .. }
+            | Stmt::Each { body, .. } => moved_and_filled(body, gone, filled),
             Stmt::Try(body, handler, last) => {
                 for block in [body, handler, last] {
                     moved_and_filled(block, gone, filled);
@@ -1155,9 +1329,11 @@ fn can_stay_in_mail(block: &[Stmt]) -> bool {
         Stmt::Match(arms) | Stmt::Value { arms, .. } => {
             arms.iter().all(|arm| can_stay_in_mail(arm))
         }
-        Stmt::While(_, body) | Stmt::For(_, _, body) | Stmt::Beside { parts: body, .. } => {
-            can_stay_in_mail(body)
-        }
+        Stmt::While(_, body)
+        | Stmt::For(_, _, body)
+        | Stmt::Beside { parts: body, .. }
+        | Stmt::List { parts: body, .. }
+        | Stmt::Each { body, .. } => can_stay_in_mail(body),
         Stmt::Try(body, handler, last) => [body, handler, last].iter().all(|b| can_stay_in_mail(b)),
         Stmt::Write(var) | Stmt::Replace(var) => *var != 0,
         Stmt::Method { on, .. } => *on != 0,
@@ -1196,6 +1372,7 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
     let name = |var: &Var| match kinds[*var] {
         Kind::Owner if *var == 0 && first == First::InMail => "mail".to_string(),
         Kind::Owner => format!("c{var}"),
+        Kind::List => format!("xs{var}"),
         Kind::ReadLoan => format!("v{var}"),
         Kind::WriteLoan => format!("w{var}"),
     };
@@ -1309,6 +1486,38 @@ fn write_block(block: &[Stmt], kinds: &[Kind], first: First, indent: usize, out:
                     out.push(format!("{pad}  }}"));
                 }
                 "end".to_string()
+            }
+            Stmt::List { list, op, parts } => {
+                let list = name(list);
+                let object = |from: &Option<Var>| match from {
+                    Some(from) => format!("<<take {}>>", name(from)),
+                    None => "new C()".to_string(),
+                };
+                match (op, &parts[0]) {
+                    (ListOp::New, _) => format!("let mut Array<C> {list} = [new C(), new C()];"),
+                    (ListOp::Add(from), _) => format!("{list}.add({});", object(from)),
+                    (ListOp::Set(from), _) => format!("{list}.set(0, {});", object(from)),
+                    (ListOp::Move, Stmt::Move { into, .. }) => {
+                        format!("let mut Array<C> {} = <<take {list}>>;", name(into))
+                    }
+                    (ListOp::Replace, _) => format!("set {list} <- [new C()];"),
+                    (ListOp::Loan, Stmt::Loan { name: loan, .. }) => {
+                        format!("<<loan {} {list}[0]>>", name(loan))
+                    }
+                    _ => format!("set k <- k + {list}[0].x;"),
+                }
+            }
+            Stmt::Each { list, body, .. } => {
+                let Stmt::Loan { name: item, .. } = &body[0] else {
+                    unreachable!("a loop with the loan of an object");
+                };
+                out.push(format!(
+                    "{pad}for (const {} of {}) {{",
+                    name(item),
+                    name(list)
+                ));
+                write_block(&body[1..], kinds, first, indent + 1, out);
+                "}".to_string()
             }
             Stmt::While(counter, body) => {
                 out.push(format!("{pad}let int n{counter} = 0;"));
@@ -1788,6 +1997,46 @@ mod tests {
         assert_eq!(call(false, eat(0), Stmt::Read(1)), Some(Some(CONFLICT)));
         assert_eq!(call(false, eat(1), Stmt::Read(0)), Some(None));
         assert_eq!(call(false, eat(1), Stmt::Read(1)), Some(Some(MOVED)));
+    }
+
+    #[test]
+    fn a_loop_over_an_array_lends_it_until_the_end() {
+        let each = |body: Vec<Stmt>| {
+            let loan = Stmt::Loan {
+                name: 3,
+                of: 1,
+                write: false,
+            };
+            return Stmt::Each {
+                held: 2,
+                list: 1,
+                lent: vec![Stmt::Bind { name: 2, of: 1 }],
+                test: vec![Stmt::Read(2)],
+                body: [vec![loan], body].concat(),
+            };
+        };
+        let program = |body: Vec<Stmt>, after: Stmt| {
+            return verdict(&[Stmt::New(0), Stmt::New(1), each(body), after], false);
+        };
+        let eat = |var| Stmt::Call(6, vec![var]);
+        assert_eq!(program(vec![Stmt::Read(3)], Stmt::Write(1)), Some(None));
+        // The next run needs the array as it was.
+        let changed = program(vec![Stmt::Write(1)], Stmt::Read(0));
+        assert_eq!(changed, Some(Some(CONFLICT)));
+        assert_eq!(program(vec![eat(1)], Stmt::Read(0)), None, "both errors");
+        // No run follows, so this is wrong only if the loop still lends.
+        let last = program(vec![Stmt::Write(1), Stmt::Break], Stmt::Read(0));
+        assert_eq!(last, None);
+        assert_eq!(
+            program(vec![eat(0)], Stmt::Read(1)),
+            Some(Some(MOVED)),
+            "the second run has no owner"
+        );
+        assert_eq!(program(vec![eat(0), Stmt::Break], eat(1)), Some(None));
+        // Runs of a loop around it lend the array again.
+        let twice = Stmt::While(4, vec![each(vec![Stmt::Read(3)]), Stmt::Write(1)]);
+        let twice = verdict(&[Stmt::New(1), twice], false);
+        assert_eq!(twice, Some(None));
     }
 
     #[test]
