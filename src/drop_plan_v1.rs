@@ -522,51 +522,115 @@ pub struct PanicSite {
     pub operation: usize,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct OrderedState {
     state: State,
-    /// Heap owners currently MAY-owned, in acquisition order.
-    order: Vec<OwnerId>,
-    /// Two paths acquired common owners in different orders.
-    conflict: bool,
+    /// For each path that reaches this point, its live heap owners in
+    /// acquisition order. An owner in mailbox escrow keeps its place. Paths are
+    /// not merged into one list: the order in which the worklist finds them says
+    /// nothing about the order in which the program acquires owners.
+    orders: BTreeSet<Vec<OwnerId>>,
 }
 
 impl OrderedState {
-    fn sync(&mut self, facts: &Facts) {
-        let may = &self.state.may;
-        self.order.retain(|owner| may.contains(owner));
-        let mut fresh: Vec<OwnerId> = may
-            .iter()
-            .copied()
-            .filter(|o| !facts.copy.contains(o) && !self.order.contains(o))
+    /// The function entry: one path, nothing acquired.
+    fn entry() -> OrderedState {
+        return OrderedState {
+            state: State::default(),
+            orders: BTreeSet::from([Vec::new()]),
+        };
+    }
+
+    fn apply(&mut self, op: &Op, facts: &mut Facts) -> Result<(), &'static str> {
+        // A commit names only its ticket, and `apply` forgets the ticket.
+        let committed = match op {
+            Op::ActorSendCommit { ticket } | Op::ActorSendCommitOwned { ticket, .. } => {
+                self.state.pending_may.get(ticket).copied()
+            }
+            _ => None,
+        };
+        apply(op, &mut self.state, facts)?;
+        self.orders = std::mem::take(&mut self.orders)
+            .into_iter()
+            .map(|mut live| {
+                reorder(op, &mut live, committed, &facts.copy);
+                live
+            })
             .collect();
-        fresh.sort_unstable();
-        self.order.extend(fresh);
+        return Ok(());
     }
 
     fn join(&mut self, other: &OrderedState) -> bool {
-        let before = self.clone();
-        self.state.join(&other.state);
-        let position: BTreeMap<OwnerId, usize> = self
-            .order
-            .iter()
-            .enumerate()
-            .map(|(i, &o)| (o, i))
-            .collect();
-        let common: Vec<usize> = other
-            .order
-            .iter()
-            .filter_map(|o| position.get(o).copied())
-            .collect();
-        if common.windows(2).any(|w| w[0] > w[1]) || other.conflict {
-            self.conflict = true;
-        }
-        for &owner in &other.order {
-            if !self.order.contains(&owner) {
-                self.order.push(owner);
+        let paths = self.orders.len();
+        self.orders.extend(other.orders.iter().cloned());
+        // Not `||`: the states have to be joined in any case.
+        return self.state.join(&other.state) | (self.orders.len() != paths);
+    }
+
+    fn size(&self) -> usize {
+        return self.orders.iter().map(|live| 1 + live.len()).sum();
+    }
+}
+
+/// What `op` does to the acquisition order on one path. Like `apply`, this has
+/// no wildcard.
+fn reorder(
+    op: &Op,
+    live: &mut Vec<OwnerId>,
+    committed: Option<OwnerId>,
+    copies: &BTreeSet<OwnerId>,
+) {
+    match *op {
+        // Newly acquired. Copy owners hold no heap storage.
+        Op::Init { owner: into, .. }
+        | Op::Copy { into, .. }
+        | Op::DeepCopy { into, .. }
+        | Op::CopyThrough { into, .. }
+        | Op::CriticalCopyI64 { into, .. } => {
+            if !copies.contains(&into) {
+                live.retain(|&owner| owner != into);
+                live.push(into);
             }
         }
-        return *self != before;
+        // The same acquisition under another name.
+        Op::Move { from, into } | Op::Freeze { from, into, .. } => {
+            if let Some(place) = live.iter().position(|&owner| owner == from) {
+                live[place] = into;
+            }
+        }
+        Op::Drop { owner }
+        | Op::DropIfOwned { owner }
+        | Op::TaskCaptureMove { owner }
+        | Op::ActorSendMove { owner }
+        | Op::PublishFrozen { owner, .. }
+        | Op::PromoteGuarded { owner, .. } => live.retain(|&other| other != owner),
+        Op::ActorSendCommit { .. } | Op::ActorSendCommitOwned { .. } => {
+            live.retain(|&owner| Some(owner) != committed);
+        }
+        // An aborted send gives the owner back with its old place.
+        Op::ActorSendPrepare { .. }
+        | Op::ActorSendAbort { .. }
+        | Op::ActorSendAbortOwned { .. }
+        | Op::CreateWeak { .. }
+        | Op::CriticalReadEnter { .. }
+        | Op::CriticalWriteEnter { .. }
+        | Op::CriticalReadAccess { .. }
+        | Op::CriticalWriteAccess { .. }
+        | Op::CriticalExit { .. }
+        | Op::Read { .. }
+        | Op::Write { .. }
+        | Op::Borrow { .. }
+        | Op::ReadThrough { .. }
+        | Op::WriteThrough { .. }
+        | Op::EndBorrow { .. }
+        | Op::PinStorage { .. }
+        | Op::RelocateStorage { .. }
+        | Op::ProbeWeak { .. }
+        | Op::TaskCaptureCopy { .. }
+        | Op::Suspend
+        | Op::ActorHopBorrow { .. }
+        | Op::ActorSendCopy { .. }
+        | Op::Return => {}
     }
 }
 
@@ -594,7 +658,7 @@ pub fn panic_drops(
     let entry = index[&program.entry];
     let mut facts = Facts::default();
     let mut incoming: Vec<Option<OrderedState>> = vec![None; program.blocks.len()];
-    incoming[entry] = Some(OrderedState::default());
+    incoming[entry] = Some(OrderedState::entry());
     let mut queue = VecDeque::from([entry]);
     let mut queued = vec![false; program.blocks.len()];
     queued[entry] = true;
@@ -608,8 +672,11 @@ pub fn panic_drops(
         }
         let mut state = incoming[i].clone().expect("queued blocks have a state");
         for op in &block.operations {
-            apply(op, &mut state.state, &mut facts)?;
-            state.sync(&facts);
+            work = work.saturating_add(state.size());
+            if work > MAX_WORK {
+                return Err("E_DROP_ORDER_BUDGET");
+            }
+            state.apply(op, &mut facts)?;
         }
         for succ in &block.successors {
             let j = index[succ];
@@ -641,20 +708,19 @@ pub fn panic_drops(
                 ..Facts::default()
             };
             for op in &block.operations[..site.operation] {
-                apply(op, &mut state.state, &mut scratch)?;
-                state.sync(&scratch);
-            }
-            if state.conflict {
-                return Err("E_DROP_ORDER_PATH_DEPENDENT");
+                state.apply(op, &mut scratch)?;
             }
             if !state.state.pending_may.is_empty() {
                 return Err("E_PANIC_PENDING_SEND");
             }
-            return Ok(state
-                .order
-                .iter()
-                .rev()
-                .map(|&owner| ExitDrop {
+            let order = static_exit_order(&state.orders)?;
+            let expected = state.state.may.iter().filter(|o| !facts.copy.contains(o));
+            if order.iter().collect::<BTreeSet<_>>() != expected.collect() {
+                return Err("E_DROP_ORDER_STATE");
+            }
+            return Ok(order
+                .into_iter()
+                .map(|owner| ExitDrop {
                     owner,
                     flagged: !state.state.must.contains(&owner),
                 })
